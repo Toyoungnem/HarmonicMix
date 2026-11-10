@@ -11,7 +11,6 @@ import sys
 import xml.etree.ElementTree as ET
 from shutil import copy2
 from tkinter import simpledialog
-
 from database import HistoryDatabase
 from artwork import read_cover
 from live import latest_logged_track
@@ -62,7 +61,7 @@ class SuggestionApp:
         self.cover_requests = set()
         self.ui = SuggestionUI(
             root,
-            on_refresh=lambda: self.refresh(schedule=False),
+            on_refresh=lambda: self.refresh(schedule=False, show_loading=True),
             on_close=self.close,
             on_search=self.search_suggestion,
             on_profile_select=self.change_profile,
@@ -94,31 +93,44 @@ class SuggestionApp:
             parent=self.root)
         if not name or not name.strip():
             return
-        self.profile = self.profiles.activate_or_create(name)
-        self.db = self._profile_database(self.profile)
-        self.software = self.profile.get("software", "serato")
-        self.meta_cache.clear()
-        self.current_play = None
-        self.native_snapshot = None
-        self.last_native_signature = None
-        self.ui.set_profile(self.profile["name"])
-        self.ui.set_software(self.software)
-        self.refresh(schedule=False)
+        self.ui.loading.show("Changement de profil…")
+        try:
+            self.profile = self.profiles.activate_or_create(name)
+            self.db = self._profile_database(self.profile)
+            self.software = self.profile.get("software", "serato")
+            self.meta_cache.clear()
+            self.current_play = None
+            self.native_snapshot = None
+            self.last_native_signature = None
+            self.ui.set_profile(self.profile["name"])
+            self.ui.set_software(self.software)
+            self.refresh(schedule=False, show_loading=False)
+        finally:
+            self.ui.loading.hide()
 
     def select_software(self, software):
         if software == self.software:
             return
-        self.software = software
-        self.profiles.set_software(software)
-        self.profile = self.profiles.current
-        self.ui.set_software(software)
-        self.current_play = None
-        self.native_snapshot = None
-        self.last_native_signature = None
-        self.refresh(schedule=False)
+        self.ui.loading.show(f"Chargement {software.capitalize()}…")
+        try:
+            self.software = software
+            self.profiles.set_software(software)
+            self.profile = self.profiles.current
+            self.ui.set_software(software)
+            self.current_play = None
+            self.native_snapshot = None
+            self.last_native_signature = None
+            self.refresh(schedule=False, show_loading=False)
+        finally:
+            self.ui.loading.hide()
 
     def show_stats(self):
-        self.ui.show_stats(self._transition_statistics())
+        self.ui.loading.show("Génération des statistiques…")
+        try:
+            stats = self._transition_statistics()
+            self.ui.show_stats(stats)
+        finally:
+            self.ui.loading.hide()
 
     def _transition_statistics(self):
         software_name = "Serato DJ" if self.software == "serato" else "Traktor"
@@ -194,11 +206,15 @@ class SuggestionApp:
         except (AttributeError, OSError):
             return False
 
-    def refresh(self, schedule=True):
+    def refresh(self, schedule=True, show_loading=False):
         if self.search_busy or time.monotonic() < self.search_refresh_pause_until:
+            if show_loading:
+                self.ui.loading.hide()
             if schedule:
-                self.root.after(1200, self.refresh)
+                self.root.after(1200, lambda: self.refresh(schedule=True, show_loading=False))
             return
+        if show_loading:
+            self.ui.loading.show("Actualisation de l'historique…")
         try:
             if self.software == "traktor":
                 snapshot = self.traktor_library.load(force=not schedule)
@@ -263,8 +279,11 @@ class SuggestionApp:
                         self._update_display()
         except (OSError, ValueError, ET.ParseError) as exc:
             self.ui.show_error(f"Lecture impossible : {exc}")
+        finally:
+            if show_loading:
+                self.ui.loading.hide()
         if schedule:
-            self.root.after(5000, self.refresh)
+            self.root.after(5000, lambda: self.refresh(schedule=True, show_loading=False))
 
     def _load_session_fallback(self, newest):
         file = Path(newest) if newest else None

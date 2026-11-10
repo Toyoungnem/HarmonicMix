@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import customtkinter as ctk
 import math
+import random
 import tkinter as tk
 import tkinter.font as tkfont
 from collections import Counter
@@ -18,26 +19,72 @@ import sys
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
-# Palette : un seul axe chromatique (orange) sur un noir neutre.
+# Palette : axe orange/ambre sur un noir profond « platine tech » — harmonie révisée.
 # Les clés gardent les noms historiques pour ne rien casser dans app.py.
 COLORS = {
-    "background": "#0A0908", "surface": "#131110", "surface_2": "#1C1916",
-    "surface_hover": "#282320", "border": "#2C2622", "border_hover": "#B4642A",
-    "text": "#F6EFE7", "muted": "#A99B8C", "dim": "#6E6357",
-    "mint": "#FF7A18", "mint_dark": "#3A1D08",
-    "violet": "#FFA24C", "violet_dark": "#3B2410",
-    "magenta": "#FFC078", "magenta_dark": "#3A2A14",
-    "gold": "#F2C46B", "gold_dark": "#332711",
-    "progress_bg": "#262120",
-    "red": "#FF6B2C", "red_dark": "#3D1A0B",
-    "orange": "#FF9A3C", "orange_dark": "#3A230F",
-    "yellow": "#FFC978", "yellow_dark": "#382B15",
-    "blue": "#F2E9DC", "blue_dark": "#2C2620",
+    # Base — noir chaud légèrement bleuté pour profondeur "platine"
+    "background": "#0D0B0A",       # noir profond, touche bleue
+    "surface": "#161310",          # cartes / panneaux — un ton au-dessus
+    "surface_2": "#1D1915",        # cartes secondaires / accents
+    "surface_hover": "#231E19",    # hover subtil
+    "border": "#2E261D",           # séparateurs discrets
+    "border_hover": "#4A3E2D",     # hover séparateurs
+
+    # Texte — blanc cassé chaud avec hiérarchie claire.
+    # Les tons secondaires sont tirés de la teinteambre (jamais un gris neutre)
+    # pour que le texte secondaire reste dans le monde chromatique de l'appli.
+    "text": "#FAF4ED",             # blanc crème pur (meilleur contraste)
+    "muted": "#B89A6A",            # texte secondaire — ambre désaturé ≥4.5:1
+    "dim": "#9A7E58",              # texte très discret — ≥4.5:1 sur surface
+
+    # Accent principal — orange/ambre "platine" (chaud, pas criard)
+    "accent": "#FF8C32",           # orange vif chaleureux — principal
+    "accent_dim": "#D4701E",       # version atténuée
+    "accent_dark": "#B85C00",      # version foncée (boutons sélectionnés)
+
+    # Accent secondaire — ambre/doré pour "gold" tier & highlights
+    "amber": "#FFB84D",            # ambre lumineux
+    "amber_dim": "#E0982E",        # version atténuée
+    "amber_dark": "#C47C00",       # version foncée
+
+    # Accent tertiaire — violet électrique (complémentaire) pour "blue" tier
+    "electric": "#A855F7",         # violet moderne (moins saturé)
+    "electric_dim": "#8B40E0",
+    "electric_dark": "#7C3AED",
+
+    # Tier aliases (utilisés par scoring.py / cartes)
+    "red": "#FF8C32",              # "Très jouée" — accent principal
+    "red_dark": "#B85C00",
+    "orange": "#FF8C32",           # "Habituelle" — accent principal
+    "orange_dark": "#B85C00",
+    "yellow": "#FFB84D",           # "Rare en set" — ambre
+    "yellow_dark": "#C47C00",
+    "blue": "#A855F7",             # "Nouvelle" — violet électrique
+    "blue_dark": "#7C3AED",
+
+    # Alias compat (anciens noms)
+    "mint": "#FF8C32",
+    "mint_dark": "#B85C00",
+    "green": "#FF8C32",
+    "green_dark": "#B85C00",
+    "gold": "#FFB84D",
+    "gold_dark": "#C47C00",
+    "violet": "#A855F7",
+    "violet_dark": "#7C3AED",
+
+    # REC pulse
+    "rec": "#FF3B30",              # rouge REC pur (iOS style)
+    "rec_glow": "#FF6B5B",         # glow REC plus doux
+
+    # Micro-glow card accents
+    "glow_subtle": "#FF8C32",      # liseré glow subtil (accent)
+    "glow_strong": "#FFB84D",      # glow fort sélection (amber)
 }
 
 FONT = "Segoe UI"
 FONT_BOLD = "Segoe UI Semibold"
 FONT_LIGHT = "Segoe UI Light"
+
 APP_VERSION = "2.0.0"
 
 # Nom court de chaque palier, affiché sur la carte à côté du rang.
@@ -49,11 +96,12 @@ TIER_LABELS = {
 }
 ctk.set_appearance_mode("dark")
 
-# Rayons : arrondis généreux, cohérents d'un bloc à l'autre.
-RADIUS_TILE = 26
-RADIUS_CARD = 22
-RADIUS_ROW = 16
-RADIUS_THUMB = 14
+# Rayons : 12-16px selon craft-floor (cards 12, rows 8 pour tight groups)
+RADIUS_CARD = 12
+RADIUS_TILE = 12  # Harmonized to craft-floor limit
+RADIUS_ROW = 8
+RADIUS_THUMB = 8
+RADIUS_BUTTON = 22
 
 
 def _hex_to_rgb(value):
@@ -80,7 +128,8 @@ def _rounded(canvas, x0, y0, x1, y1, radius, fill):
 
 
 class LedMeter(tk.Canvas):
-    """Jauge à segments façon VU-mètre : les segments s'allument en dégradé."""
+    """Jauge à segments façon VU-mètre : segments arrondis, dégradé de couleur
+    et décroissance lente (un segment s'éteint en douceur après un pic)."""
 
     def __init__(self, parent, background, color, segments=26, height=6):
         super().__init__(parent, height=height, bg=background, highlightthickness=0, bd=0)
@@ -89,11 +138,43 @@ class LedMeter(tk.Canvas):
         self._height = height
         self._off = _blend(background, COLORS["border"], 0.7)
         self._value = 0.0
+        self._target = 0.0
+        self._peak = 0.0
+        self._job = None
+        self._rects = []
         self.bind("<Configure>", lambda _event: self._draw())
 
-    def set(self, fraction):
-        self._value = max(0.0, min(1.0, float(fraction)))
+    def set(self, fraction, animate=True):
+        self._target = max(0.0, min(1.0, float(fraction)))
+        if not animate:
+            self._value = self._target
+            self._peak = max(self._peak, self._target)
+            self._draw()
+            return
+        if self._job is not None:
+            try:
+                self.winfo_toplevel().after_cancel(self._job)
+            except (ValueError, tk.TclError):
+                pass
+            self._job = None
+        self._decay()
+
+    def _decay(self):
+        if self._job is not None:
+            try:
+                self.winfo_toplevel().after_cancel(self._job)
+            except (ValueError, tk.TclError):
+                pass
+        if self._value < self._target:
+            self._value += (self._target - self._value) * 0.35
+        elif self._value > self._target:
+            self._value += (self._target - self._value) * 0.18
+        self._peak = max(self._peak * 0.92, self._value)
         self._draw()
+        if abs(self._value - self._target) > 0.005 or self._peak > self._value + 0.01:
+            self._job = self.winfo_toplevel().after(24, self._decay)
+        else:
+            self._job = None
 
     def _draw(self):
         width = self.winfo_width()
@@ -103,18 +184,131 @@ class LedMeter(tk.Canvas):
         gap = 3
         count = self._segments
         step = (width - gap * (count - 1)) / count
-        radius = self._height / 2
+        radius = min(self._height / 2, step / 2)
         lit = self._value * count
+        peak = self._peak * count
         for index in range(count):
             x0 = index * (step + gap)
-            is_lit = index + 0.5 <= lit
-            color = (_blend(self._off, self._color, 0.42 + 0.58 * index / max(1, count - 1))
-                     if is_lit else self._off)
+            if index + 0.5 <= lit:
+                brightness = 0.45 + 0.55 * index / max(1, count - 1)
+                color = _blend(self._off, self._color, brightness)
+            elif index + 0.5 <= peak:
+                color = _blend(self._off, self._color, 0.5)
+            else:
+                color = self._off
             if step > self._height:
                 self.create_line(x0 + radius, radius, x0 + step - radius, radius,
                                  fill=color, width=self._height, capstyle="round")
             else:
-                self.create_rectangle(x0, 0, x0 + step, self._height, fill=color, outline="")
+                _rounded(self, x0, 0, x0 + step, self._height,
+                         radius=radius, fill=color)
+
+
+class LoadingScreen:
+    """Écran de chargement : halo lumineux animé, barre de progression et
+    message. S'affiche au-dessus de l'interface pendant les opérations lentes
+    (chargement d'historique, recherche dans le logiciel DJ)."""
+
+    def __init__(self, root):
+        self.root = root
+        self.overlay = None
+        self._pulse = 0.0
+        self._job = None
+        self._progress = 0.0
+        self._target = 0.0
+        self._message = ""
+
+    def show(self, message="Chargement…", progress=None):
+        c = COLORS
+        if self.overlay is not None and self.overlay.winfo_exists():
+            self._message = message
+            if progress is not None:
+                self._target = max(0.0, min(1.0, float(progress)))
+            return
+        self._message = message
+        self._target = max(0.0, min(1.0, float(progress))) if progress is not None else 0.0
+        self._progress = 0.0
+        self._pulse = 0.0
+        self.overlay = ctk.CTkFrame(self.root, fg_color=_blend(c["background"], "#000000", 0.55),
+                                    corner_radius=0)
+        self.overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        card = ctk.CTkFrame(self.overlay, fg_color=c["surface"], corner_radius=RADIUS_TILE,
+                            border_width=1, border_color=c["border"])
+        card.place(relx=0.5, rely=0.5, anchor="center")
+        self._card = card
+        self._ring = tk.Canvas(card, width=64, height=64, bg=c["surface"],
+                               highlightthickness=0, bd=0)
+        self._ring.place(relx=0.5, rely=0.35, anchor="center")
+        self._label = ctk.CTkLabel(card, text=self._message, text_color=c["muted"],
+                                   font=(FONT, 11), anchor="center")
+        self._label.place(relx=0.5, rely=0.72, anchor="center")
+        self._bar = ctk.CTkProgressBar(card, fg_color=c["surface_2"],
+                                      progress_color=c["accent"],
+                                      progress_color_hover=c["amber"],
+                                      corner_radius=RADIUS_BUTTON, height=6,
+                                      width=170)
+        self._bar.place(relx=0.5, rely=0.86, anchor="center")
+        self._bar.set(0)
+        self._pulse_loop()
+
+    def set_progress(self, fraction, message=None):
+        self._target = max(0.0, min(1.0, float(fraction)))
+        if message is not None:
+            self._message = message
+            if self._label.winfo_exists():
+                self._label.configure(text=message)
+
+    def _pulse_loop(self):
+        if self.overlay is None or not self.overlay.winfo_exists():
+            return
+        self._pulse = (self._pulse + 0.08) % (2 * math.pi)
+        if self._progress < self._target:
+            self._progress += (self._target - self._progress) * 0.2
+        elif self._target >= 1.0 and self._progress > 0.999:
+            self._progress = 1.0
+        try:
+            self._ring.delete("all")
+            self._draw_ring()
+            self._bar.set(self._progress)
+            if self._label.winfo_exists():
+                self._label.configure(text=self._message)
+        except tk.TclError:
+            return
+        self._job = self.root.after(24, self._pulse_loop)
+
+    def _draw_ring(self):
+        c = COLORS
+        w = 64
+        cx = w / 2
+        r = 26
+        self._ring.create_oval(cx - r, cx - r, cx + r, cx + r,
+                               outline=_blend(c["surface"], c["border"], 0.5), width=3)
+        # Arc de progression animé.
+        if self._progress > 0:
+            end = -90 + 360 * self._progress
+            self._ring.create_arc(cx - r, cx - r, cx + r, cx + r, start=-90,
+                                  end=end, fill=c["accent"], width=3, style="pieslice",
+                                  outline="")
+        # Halo pulsant.
+        glow = 0.5 + 0.5 * math.sin(self._pulse)
+        halo_r = r + 4 + 4 * glow
+        self._ring.create_oval(cx - halo_r, cx - halo_r, cx + halo_r, cx + halo_r,
+                               outline=_blend(c["accent"], c["background"], 0.05 + 0.25 * glow),
+                               width=1)
+
+    def hide(self):
+        if self._job is not None:
+            try:
+                self.root.after_cancel(self._job)
+            except (ValueError, tk.TclError):
+                pass
+            self._job = None
+        if self.overlay is not None:
+            try:
+                self.overlay.destroy()
+            except tk.TclError:
+                pass
+            self.overlay = None
 
 
 class SuggestionUI:
@@ -147,6 +341,7 @@ class SuggestionUI:
         self.topmost = True
         self._selected = None
         self.selected_suggestion = None
+        self.loading = LoadingScreen(self.root)
         self._cards = []
         self.root.title("Harmonic Mix")
         self.root.configure(fg_color=COLORS["background"])
@@ -156,6 +351,7 @@ class SuggestionUI:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<Escape>", lambda _event: self.show_home())
         self.root.bind("<F11>", lambda _event: self.toggle_stats_fullscreen())
+        self._themed_root()
         self._build()
         self.set_software(self.software)
         self._place_near_serato()
@@ -174,11 +370,51 @@ class SuggestionUI:
         self.show_home()
 
     # ------------------------------------------------------------------
-    # Utilitaires partagés
+    # Browser surface theming
+    # ------------------------------------------------------------------
+    def _themed_root(self):
+        """Configure browser surfaces: text selection, caret, scrollbars, focus rings."""
+        c = COLORS
+        try:
+            self.root.tk.call("tk", "scaling")
+        except tk.TclError:
+            pass
+        self.root.configure(
+            text_selection_fill=c["amber"],
+            text_selection_background_color=c["surface"]
+        )
+        # Caret theming
+        self.root.option_add("*Text*foreground", c["text"])
+        self.root.option_add("*Text*insertBackground", c["accent"])
+        self.root.option_add("*Text*insertborderWidth", 1)
+        self.root.option_add("*Text*insertborderColor", c["accent"])
+        # Focus rings / underline offset for ttk — themed from palette
+        self.root.option_add("*TEntry*foreground", c["text"])
+        self.root.option_add("*TEntry*insertBackground", c["accent"])
+        self.root.option_add("*TEntry*insertborderWidth", 1)
+        self.root.option_add("*TEntry*insertborderColor", c["accent"])
+        self.root.option_add("*TEntry*focusBackground", c["surface"])
+        self.root.option_add("*TEntry*focusColor", c["accent"])
+        self.root.option_add("*TEntry*focusThickness", 2)
+        self.root.option_add("*TButton*activeForeground", c["text"])
+        self.root.option_add("*TButton*activeBackground", c["surface_hover"])
+        self.root.option_add("*TButton*focusColor", c["accent"])
+        self.root.option_add("*TButton*focusThickness", 2)
+        self.root.option_add("*TButton*relief", "flat")
+        self.root.option_add("*TButton*padding", "6 3")
+        self.root.option_add("*TButton*anchor", "center")
+        # Scrollbars already themed via _scrollbar; add native style hints
+        self.root.option_add("*Scrollbar*background", c["surface"])
+        self.root.option_add("*Scrollbar*troughColor", c["background"])
+        self.root.option_add("*Scrollbar*foreground", c["border"])
+        self.root.bind("<Select>", lambda e: None)
+
+    # ------------------------------------------------------------------
+    # Utilities
     # ------------------------------------------------------------------
     def _scrollbar(self, surface):
         return dict(scrollbar_fg_color=surface, scrollbar_button_color=COLORS["border"],
-                    scrollbar_button_hover_color=COLORS["mint"])
+                    scrollbar_button_hover_color=COLORS["accent"])
 
     def _font_chip(self):
         if self._chip_font is None:
@@ -189,7 +425,7 @@ class SuggestionUI:
         """Logo arrondi ; monogramme dessiné en secours si le fichier manque."""
         if size in self._logo_cache:
             return self._logo_cache[size]
-        tint = COLORS["mint"]
+        tint = COLORS["accent"]
         image = None
         logo_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "HarmonicMix.png"
         try:
@@ -215,7 +451,7 @@ class SuggestionUI:
         return image
 
     def _vinyl(self, size=80):
-        """Disque vinyle dessiné : sillons fins, étiquette orange, reflets."""
+        """Disque vinyle tech : sillons denses, étiquette orange, reflet diagonal précis."""
         if size in self._vinyl_cache:
             return self._vinyl_cache[size]
         c = COLORS
@@ -226,29 +462,30 @@ class SuggestionUI:
         draw = ImageDraw.Draw(disc)
         base = _blend(c["background"], c["surface_2"], 0.5)
         draw.ellipse((0, 0, full - 1, full - 1), fill=base)
-        groove = _blend(base, c["border"], 0.75)
+        groove = _blend(base, c["border"], 0.6)
         radius = full * 0.47
-        while radius > full * 0.23:
+        while radius > full * 0.18:
             draw.ellipse((center - radius, center - radius, center + radius, center + radius),
                          outline=groove, width=1)
-            radius -= full * 0.022
+            radius -= full * 0.014
         draw.ellipse((1, 1, full - 2, full - 2), outline=_blend(base, c["border_hover"], 0.5),
                      width=max(2, scale))
         label = full * 0.19
         draw.ellipse((center - label, center - label, center + label, center + label),
-                     fill=c["mint"])
+                     fill=c["accent"])
         ring = full * 0.12
         draw.ellipse((center - ring, center - ring, center + ring, center + ring),
-                     outline=_blend(c["mint"], c["background"], 0.35), width=max(2, scale // 2))
+                     outline=_blend(c["accent"], c["background"], 0.35), width=max(2, scale // 2))
         hole = full * 0.035
         draw.ellipse((center - hole, center - hole, center + hole, center + hole),
                      fill=c["background"])
-        # Reflets : deux secteurs très translucides, limités au disque.
+        # Reflet diagonal net (style platine)
         shine = Image.new("RGBA", (full, full), (0, 0, 0, 0))
         shine_draw = ImageDraw.Draw(shine)
-        for start, end, alpha in ((205, 245, 16), (25, 65, 11)):
-            shine_draw.pieslice((0, 0, full - 1, full - 1), start, end,
-                                fill=(255, 238, 220, alpha))
+        shine_draw.pieslice((0, 0, full - 1, full - 1), 315, 355,
+                            fill=(255, 245, 230, 22))
+        shine_draw.pieslice((0, 0, full - 1, full - 1), 135, 175,
+                            fill=(255, 245, 230, 14))
         mask = Image.new("L", (full, full), 0)
         ImageDraw.Draw(mask).ellipse((0, 0, full - 1, full - 1), fill=255)
         shine.putalpha(Image.composite(shine.getchannel("A"), Image.new("L", (full, full), 0), mask))
@@ -259,10 +496,11 @@ class SuggestionUI:
 
     def _waveform(self, parent, width=330, height=20, seed=7, background=None, progress=0.62):
         """Waveform décorative : partie « jouée » en orange, reste en sourdine,
-        avec une tête de lecture fine."""
+        avec une tête de lecture fine. Les valeurs sont stockées pour un suivi
+        de position en temps réel."""
         c = COLORS
         background = background or c["surface"]
-        played = c["mint"]
+        played = c["accent"]
         rest = _blend(background, c["muted"], 0.28)
         canvas = tk.Canvas(parent, width=width, height=height, bg=background,
                            highlightthickness=0, bd=0)
@@ -271,6 +509,27 @@ class SuggestionUI:
         for _index in range(52):
             state = (state * 1103515245 + 12345) % (2 ** 31)
             values.append(0.22 + 0.78 * ((state >> 16) % 1000) / 1000)
+        canvas._hm_values = values
+        canvas._hm_width = width
+        canvas._hm_height = height
+        canvas._hm_seed = seed
+        canvas._hm_bg = background
+        canvas._hm_progress = progress
+        self._redraw_waveform(canvas, progress)
+        return canvas
+
+    def _redraw_waveform(self, canvas, progress):
+        """Réaffiche la waveform avec une position de lecture donnée."""
+        c = COLORS
+        values = getattr(canvas, "_hm_values", None)
+        if not values:
+            return
+        width = getattr(canvas, "_hm_width", 330)
+        height = getattr(canvas, "_hm_height", 20)
+        background = getattr(canvas, "_hm_bg", c["surface"])
+        played = c["accent"]
+        rest = _blend(background, c["muted"], 0.28)
+        canvas.delete("all")
         step = width / len(values)
         middle = height / 2
         head = int(len(values) * progress)
@@ -282,19 +541,39 @@ class SuggestionUI:
                                width=max(1, step * 0.4), capstyle="round")
         x = head * step
         canvas.create_line(x, 0, x, height, fill=c["text"], width=1)
-        return canvas
+
+    def _update_waveform_position(self, progress):
+        """Met à jour la tête de lecture de la waveform (0.0 → 1.0)."""
+        if not getattr(self, "_waveform_canvas", None):
+            return
+        progress = max(0.0, min(1.0, progress))
+        self._waveform_progress = progress
+        self._redraw_waveform(self._waveform_canvas, progress)
 
     def _chip(self, icon, text, height=20):
         """Largeur et hauteur d'une pastille (dessinée par _paint_chips)."""
         font = self._font_chip()
-        width = font.measure(text) + height + 6
-        if icon:
-            width += font.measure(icon) + 5
+        icon_w = self._icon_width(icon, height)
+        width = font.measure(text) + height + 6 + icon_w + 5
         return width, height
+
+    @staticmethod
+    def _icon_width(icon, height):
+        """Largeur d'une icône dessinée (pas de glyph Unicode)."""
+        if icon == "♪":
+            return 8
+        if icon == "◈":
+            return height - 4
+        if icon == "↻":
+            return height
+        if icon == "+":
+            return height - 4
+        return 0
 
     def _paint_chips(self, canvas, chips, top):
         """Dessine les pastilles sur un Canvas unique : fond arrondi à la taille
-        exacte du texte, ce que les labels CustomTkinter ne permettent pas."""
+        exacte du texte, ce que les labels CustomTkinter ne permettent pas.
+        Les icônes sont dessinées (pas d'emoji/Unicode)."""
         font = self._font_chip()
         x = 0
         for chip in chips:
@@ -308,15 +587,113 @@ class SuggestionUI:
                      fill=background)
             y = top + height / 2
             if icon:
-                icon_width = font.measure(icon)
-                canvas.create_text(x + 10 + icon_width / 2, y, text=icon,
-                                   fill=foreground, font=font, anchor="center")
-                canvas.create_text(x + 15 + icon_width, y, text=text, fill=foreground,
+                icon_w = self._draw_chip_icon(canvas, icon, x + 8, y, foreground, height)
+                canvas.create_text(x + 12 + icon_w, y, text=text, fill=foreground,
                                    font=font, anchor="w")
             else:
                 canvas.create_text(x + width / 2, y, text=text, fill=foreground,
                                    font=font, anchor="center")
             x += width + 5
+
+    def _draw_chip_icon(self, canvas, icon_key, x, y, color, size):
+        """Dessine une icône vectorielle pour les pastilles.
+        Retourne la largeur occupée."""
+        half = size / 2
+        stroke = max(1.5, size / 12)
+        if icon_key == "♪":  # tempo
+            # double croche simplifiée
+            cx = x
+            canvas.create_line(cx, y - half + 2, cx, y + half - 2, fill=color, width=stroke, capstyle="round")
+            canvas.create_oval(cx - 3, y + half - 4, cx - 1, y + half - 2, fill=color, outline=color)
+            canvas.create_oval(cx + 1, y + half - 4, cx + 3, y + half - 2, fill=color, outline=color)
+            canvas.create_oval(cx - 3, y - half + 2, cx - 1, y - half + 4, fill=color, outline=color)
+            canvas.create_oval(cx + 1, y - half + 2, cx + 3, y - half + 4, fill=color, outline=color)
+            return 8
+        elif icon_key == "◈":  # tonalité / camelot
+            # losange (diamond)
+            pts = [x, y - half + 2, x + half - 2, y, x, y + half - 2, x - half + 2, y]
+            canvas.create_polygon(pts, fill="", outline=color, width=stroke)
+            return size - 4
+        elif icon_key == "↻":  # transition count
+            # flèche circulaire
+            r = half - 2
+            canvas.create_arc(x - r, y - r, x + r, y + r, start=30, extent=270,
+                              style="arc", outline=color, width=stroke)
+            # pointe
+            head_x = x + r * 0.8
+            head_y = y - r * 0.5
+            canvas.create_polygon(head_x, head_y - 2, head_x + 3, head_y + 1, head_x - 1, head_y + 1,
+                                  fill=color, outline=color)
+            return size
+        elif icon_key == "+":  # jamais enchaînée
+            # signe plus fin
+            cx = x
+            canvas.create_line(cx, y - half + 3, cx, y + half - 3, fill=color, width=stroke, capstyle="round")
+            canvas.create_line(cx - half + 3, y, cx + half - 3, y, fill=color, width=stroke, capstyle="round")
+            return size - 4
+        return 0
+
+    def _icon_canvas(self, button, kind, color, size=20):
+        """Place un Canvas d'icône dessinée au centre d'un bouton."""
+        # "transparent" n'est pas une couleur Tcl native ; on utilise la
+        # couleur de fond du bouton pour que le canvas ne laisse pas de
+        # rectangle grossier autour de l'icône.
+        try:
+            bg = button.cget("fg_color")
+            if isinstance(bg, (tuple, list)):
+                bg = bg[0] if bg else COLORS["surface"]
+        except tk.TclError:
+            bg = COLORS["surface"]
+        if not isinstance(bg, str) or not bg.startswith("#"):
+            bg = COLORS["surface"]
+        canvas = tk.Canvas(button, width=size, height=size, bg=bg,
+                            highlightthickness=0, bd=0)
+        draw = {
+            "home": self._draw_home_icon,
+            "refresh": self._draw_refresh_icon,
+        }.get(kind)
+        if draw is not None:
+            draw(canvas, color, size)
+        return canvas
+
+    def _draw_home_icon(self, canvas, color, size):
+        """Maison : toit + base, traits uniformes."""
+        stroke = max(1.6, size / 14)
+        cx, cy = size / 2, size / 2
+        # toit
+        canvas.create_line(cx, cy - size * 0.18, cx - size * 0.34, cy + size * 0.04,
+                           fill=color, width=stroke, capstyle="round")
+        canvas.create_line(cx, cy - size * 0.18, cx + size * 0.34, cy + size * 0.04,
+                           fill=color, width=stroke, capstyle="round")
+        # murs
+        canvas.create_line(cx - size * 0.34, cy + size * 0.04,
+                           cx - size * 0.34, cy + size * 0.30, fill=color, width=stroke)
+        canvas.create_line(cx + size * 0.34, cy + size * 0.04,
+                           cx + size * 0.34, cy + size * 0.30, fill=color, width=stroke)
+        # base
+        canvas.create_line(cx - size * 0.34, cy + size * 0.30,
+                           cx + size * 0.34, cy + size * 0.30, fill=color, width=stroke)
+        # porte
+        canvas.create_line(cx, cy + size * 0.04, cx, cy + size * 0.30,
+                           fill=color, width=max(1.2, stroke * 0.7))
+
+    def _draw_refresh_icon(self, canvas, color, size):
+        """Flèche circulaire : deux arcs + pointe, un seul weight."""
+        stroke = max(1.6, size / 14)
+        cx, cy = size / 2, size / 2
+        r = size * 0.30
+        # arc de gauche (haut → bas par la gauche)
+        canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=180, extent=180,
+                          style="arc", outline=color, width=stroke)
+        # pointe en haut
+        canvas.create_polygon(cx - r * 0.55, cy - r, cx - r * 0.95, cy - r - 2,
+                              cx - r * 0.95, cy - r + 2, fill=color, outline=color)
+        # arc de droite (bas → haut par la droite)
+        canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=0, extent=180,
+                          style="arc", outline=color, width=stroke)
+        # pointe en bas
+        canvas.create_polygon(cx + r * 0.55, cy + r, cx + r * 0.95, cy + r + 2,
+                              cx + r * 0.95, cy + r - 2, fill=color, outline=color)
 
     def _build_equalizer(self, parent, background):
         """Petit égaliseur : s'anime tant qu'un morceau est en cours."""
@@ -335,7 +712,7 @@ class SuggestionUI:
                 wave = 0.5 + 0.5 * math.sin(self._eq_tick * 0.55 + index * 1.7)
                 wave *= 0.55 + 0.45 * math.sin(self._eq_tick * 0.21 + index * 0.9)
                 height = 3 + 9 * max(0.0, min(1.0, wave))
-                color = COLORS["mint"]
+                color = COLORS["accent"]
             else:
                 height, color = 3, COLORS["dim"]
             x = 3 + index * 5
@@ -372,7 +749,67 @@ class SuggestionUI:
         except tk.TclError:
             self._eq_active = False
             return
-        self._eq_job = self.root.after(90, self._eq_loop)
+        self._eq_job = self.root.after(100, self._eq_loop)  # 10 fps — VU-mètre assez fluide
+
+    # ------------------------------------------------------------------
+    # Indicateur REC (pulsation) sur la piste en cours
+    # ------------------------------------------------------------------
+    def _rec_loop(self):
+        """Le point REC pulse (1 Hz) et le texte clignote quand l'appareil
+        enregistre l'état Serato en direct. La waveform avance aussi."""
+        if not getattr(self, "_rec_active", False):
+            return
+        c = COLORS
+        self._rec_phase = getattr(self, "_rec_phase", 0.0) + 0.12
+        pulse = 0.5 + 0.5 * math.sin(self._rec_phase)
+        try:
+            # Point REC pulse
+            dot_color = _blend(c["rec"], c["rec_glow"], pulse)
+            self.rec_canvas.itemconfigure(self._rec_dot, fill=dot_color)
+            # Fond orange pulse derrière le texte
+            bg_alpha = 0.15 + 0.5 * pulse
+            bg_color = _blend(c["surface"], c["amber"], bg_alpha)
+            self.rec_canvas.itemconfigure(self._rec_bg, fill=bg_color, outline="")
+            # Texte REC pulse
+            text_alpha = 0.35 + 0.65 * pulse
+            self.rec_canvas.itemconfigure(
+                self._rec_text, fill=_blend(c["dim"], c["rec"], text_alpha))
+        except tk.TclError:
+            return
+        # Avance la tête de lecture de la waveform (boucle)
+        if getattr(self, "_waveform_canvas", None):
+            self._waveform_progress = (self._waveform_progress + 0.01) % 1.0
+            self._redraw_waveform(self._waveform_canvas, self._waveform_progress)
+        self._rec_job = self.root.after(50, self._rec_loop)  # 20 fps — pulsation fluide
+
+    def _set_rec(self, active):
+        """Active ou désactive le témoin REC (et son animation)."""
+        self._rec_active = bool(active)
+        c = COLORS
+        if not hasattr(self, "_rec_phase"):
+            self._rec_phase = 0.0
+        if self._rec_active:
+            try:
+                self.rec_canvas.itemconfigure(self._rec_dot, fill=c["rec"])
+                self.rec_canvas.itemconfigure(self._rec_text, fill=c["rec"])
+                self.rec_canvas.itemconfigure(self._rec_bg, fill=_blend(c["surface"], c["amber"], 0.2))
+            except tk.TclError:
+                pass
+            if getattr(self, "_rec_job", None) is None:
+                self._rec_loop()
+        else:
+            if getattr(self, "_rec_job", None) is not None:
+                try:
+                    self.root.after_cancel(self._rec_job)
+                except (ValueError, tk.TclError):
+                    pass
+                self._rec_job = None
+            try:
+                self.rec_canvas.itemconfigure(self._rec_dot, fill=c["dim"])
+                self.rec_canvas.itemconfigure(self._rec_text, fill=c["dim"])
+                self.rec_canvas.itemconfigure(self._rec_bg, fill=c["surface"])
+            except tk.TclError:
+                pass
 
     # ------------------------------------------------------------------
     # Accueil
@@ -397,14 +834,14 @@ class SuggestionUI:
         wordmark.pack(anchor="w", pady=(2, 0))
         ctk.CTkLabel(wordmark, text="Harmonic", text_color=c["text"],
                      font=(FONT_BOLD, 16)).pack(side="left")
-        ctk.CTkLabel(wordmark, text=" Mix", text_color=c["mint"],
+        ctk.CTkLabel(wordmark, text=" Mix", text_color=c["accent"],
                      font=(FONT_BOLD, 16)).pack(side="left")
         self.home_software_caption = ctk.CTkLabel(
             brand, text="Compagnon de mix", text_color=c["muted"],
             font=(FONT, 10), anchor="w")
         self.home_software_caption.pack(anchor="w")
         self.home_profile_button = ctk.CTkButton(
-            top, text=f"{self.profile_name}  ▾", command=self.on_profile_select,
+            top, text=f"{self.profile_name}", command=self.on_profile_select,
             width=96, height=34, corner_radius=17, fg_color=c["surface"],
             hover_color=c["surface_hover"], text_color=c["text"],
             font=(FONT_BOLD, 11), border_width=1, border_color=c["border"])
@@ -416,7 +853,7 @@ class SuggestionUI:
         hero.pack(fill="x", pady=(0, 10))
         # Hauteur fixée : sans elle, la waveform (Canvas) fait gonfler la tuile.
         hero.pack_propagate(False)
-        accent = ctk.CTkFrame(hero, width=3, height=1, fg_color=c["mint"], corner_radius=2)
+        accent = ctk.CTkFrame(hero, width=3, height=1, fg_color=c["accent"], corner_radius=2)
         accent.pack(side="left", fill="y", padx=(14, 0), pady=16)
         ctk.CTkLabel(hero, text="", image=self._vinyl(82), fg_color="transparent").pack(
             side="right", padx=(0, 18))
@@ -424,16 +861,17 @@ class SuggestionUI:
         hero_body.pack(side="left", fill="both", expand=True, padx=14, pady=(14, 12))
         greeting = ctk.CTkFrame(hero_body, fg_color="transparent", corner_radius=0)
         greeting.pack(fill="x")
-        ctk.CTkLabel(greeting, text="BONJOUR", text_color=c["mint"],
-                     font=(FONT_BOLD, 10), anchor="w").pack(side="left", pady=(7, 0))
         self.home_username_label = ctk.CTkLabel(
-            greeting, text=f" {self.profile_name}", text_color=c["text"],
+            greeting, text=self.profile_name, text_color=c["text"],
             font=(FONT_LIGHT, 28), anchor="w")
         self.home_username_label.pack(side="left")
         ctk.CTkLabel(hero_body, text="Le morceau qui s'enchaîne naturellement.",
                      text_color=c["muted"], font=(FONT, 10), anchor="w").pack(
                          anchor="w", pady=(0, 9))
-        self._waveform(hero_body, width=214, height=16, seed=3).pack(anchor="w")
+        self._waveform_canvas = self._waveform(hero_body, width=214, height=16, seed=3)
+        self._waveform_canvas.pack(anchor="w")
+        self._waveform_values = self._waveform_canvas._hm_values
+        self._waveform_progress = 0.0
 
         # Choix du logiciel : contrôle segmenté, Dashboard en bout de piste
         track = ctk.CTkFrame(shell, fg_color=c["surface"], corner_radius=28,
@@ -453,9 +891,9 @@ class SuggestionUI:
         ctk.CTkFrame(track, width=1, height=22, fg_color=c["border"],
                      corner_radius=0).pack(side="left", padx=4)
         self.dashboard_choice_button = ctk.CTkButton(
-            track, text="Dashboard  ›", command=self.on_stats, height=42, width=112,
-            corner_radius=21, fg_color=c["surface"], hover_color=c["gold_dark"],
-            text_color=c["gold"], font=(FONT_BOLD, 12), border_width=0)
+            track, text="Dashboard", command=self.on_stats, height=42, width=112,
+            corner_radius=21, fg_color=c["surface"], hover_color=c["amber_dark"],
+            text_color=c["amber"], font=(FONT_BOLD, 12), border_width=0)
         self.dashboard_choice_button.pack(side="left", padx=(2, 5), pady=5)
         self._update_software_buttons()
 
@@ -464,10 +902,6 @@ class SuggestionUI:
                                              corner_radius=RADIUS_CARD,
                                              border_width=1, border_color=c["border"])
         self.home_status_card.pack(fill="x", pady=(0, 12))
-        self.home_status_label = ctk.CTkLabel(
-            self.home_status_card, text="Dernière session", text_color=c["violet"],
-            font=(FONT_BOLD, 10), anchor="w")
-        self.home_status_label.pack(anchor="w", padx=18, pady=(14, 2))
         self.home_track_label = ctk.CTkLabel(
             self.home_status_card, text="Aucune session détectée", text_color=c["text"],
             font=(FONT_BOLD, 17), anchor="w", justify="left", wraplength=330)
@@ -479,9 +913,9 @@ class SuggestionUI:
         self.home_detail_label.pack(fill="x", padx=18, pady=(2, 14))
 
         self.home_open_button = ctk.CTkButton(
-            shell, text="Découvrir mes suggestions   →", command=self.show_dashboard,
-            height=50, corner_radius=25, fg_color=c["mint"],
-            hover_color=_blend(c["mint"], "#FFFFFF", 0.16), text_color="#14100C",
+            shell, text="Découvrir mes suggestions", command=self.show_dashboard,
+            height=50, corner_radius=25, fg_color=c["accent"],
+            hover_color=_blend(c["accent"], "#FFFFFF", 0.16), text_color="#14100C",
             font=(FONT_BOLD, 13), border_width=0)
         self.home_open_button.pack(fill="x", pady=(0, 8))
         ctk.CTkLabel(shell, text="Choisis une piste, puis cherche-la dans ton logiciel DJ.",
@@ -503,38 +937,42 @@ class SuggestionUI:
         wordmark.pack(anchor="w")
         ctk.CTkLabel(wordmark, text="Harmonic", text_color=c["text"],
                      font=(FONT_BOLD, 18)).pack(side="left")
-        ctk.CTkLabel(wordmark, text=" Mix", text_color=c["mint"],
+        ctk.CTkLabel(wordmark, text=" Mix", text_color=c["accent"],
                      font=(FONT_BOLD, 18)).pack(side="left")
         ctk.CTkLabel(brand, text="La prochaine piste, en harmonie avec ton set",
                      text_color=c["muted"], font=(FONT, 10), anchor="w").pack(
                          anchor="w", pady=(1, 0))
         self.pin_button = ctk.CTkButton(
-            header, text="●  Épinglé", command=self.toggle_topmost, width=100,
-            height=34, corner_radius=17, fg_color=c["mint_dark"],
-            hover_color=c["surface_hover"], text_color=c["mint"],
-            font=(FONT_BOLD, 11), border_width=1, border_color=c["mint_dark"])
+            header, text="Épinglé", command=self.toggle_topmost, width=100,
+            height=34, corner_radius=17, fg_color=c["accent_dark"],
+            hover_color=c["surface_hover"], text_color=c["accent"],
+            font=(FONT_BOLD, 11), border_width=1, border_color=c["accent_dark"])
         self.pin_button.pack(side="right", anchor="n")
 
         now = ctk.CTkFrame(shell, fg_color=c["surface"], corner_radius=RADIUS_TILE,
                            border_width=1, border_color=c["border"], height=92)
         now.pack(fill="x", pady=(0, 10))
         now.pack_propagate(False)
-        accent = ctk.CTkFrame(now, width=3, height=1, fg_color=c["mint"], corner_radius=2)
+        accent = ctk.CTkFrame(now, width=3, height=1, fg_color=c["accent"], corner_radius=2)
         accent.pack(side="left", fill="y", padx=(12, 0), pady=14)
         self.current_cover_label = ctk.CTkLabel(
             now, text="HM", width=60, height=60, fg_color=c["surface_2"],
-            text_color=c["violet"], corner_radius=RADIUS_THUMB + 2, font=(FONT_BOLD, 13))
+            text_color=c["electric"], corner_radius=RADIUS_THUMB + 2, font=(FONT_BOLD, 13))
         self.current_cover_label.pack(side="left", padx=(12, 0), pady=16)
         current = ctk.CTkFrame(now, fg_color="transparent", corner_radius=0)
         current.pack(side="left", fill="both", expand=True, padx=13, pady=10)
         current_header = ctk.CTkFrame(current, fg_color="transparent", corner_radius=0)
         current_header.pack(fill="x")
-        self.current_section_label = ctk.CTkLabel(
-            current_header, text="Dernière piste", text_color=c["muted"],
-            font=(FONT_BOLD, 10), anchor="w")
-        self.current_section_label.pack(side="left")
         self._build_equalizer(current_header, c["surface"]).pack(side="left", padx=(8, 0))
-        self.status_label = ctk.CTkLabel(current_header, text="", text_color=c["mint"],
+        self.rec_canvas = tk.Canvas(current_header, width=44, height=14, bg=c["surface"],
+                                    highlightthickness=0, bd=0)
+        self.rec_canvas.pack(side="left", padx=(4, 0))
+        # Fond arrondi derrière REC (pulse orange)
+        self._rec_bg = self.rec_canvas.create_rectangle(12, 2, 40, 12, fill=c["surface"], outline="")
+        self._rec_dot = self.rec_canvas.create_oval(5, 3, 11, 9, fill=c["dim"], outline="")
+        self._rec_text = self.rec_canvas.create_text(15, 7, text="REC", fill=c["dim"],
+                                                     font=(FONT_BOLD, 8), anchor="w")
+        self.status_label = ctk.CTkLabel(current_header, text="", text_color=c["accent"],
                                          font=(FONT_BOLD, 9), anchor="e")
         self.status_label.pack(side="right")
         self.current_label = ctk.CTkLabel(
@@ -547,20 +985,21 @@ class SuggestionUI:
         self.detail_label.pack(fill="x")
 
         section = ctk.CTkFrame(shell, fg_color="transparent", corner_radius=0)
-        section.pack(fill="x", pady=(0, 2))
-        ctk.CTkLabel(section, text="Meilleures suggestions", text_color=c["text"],
-                     font=(FONT_BOLD, 14), anchor="w").pack(side="left", padx=(3, 0))
+        # More space above heading than below (12 vs 4)
+        section.pack(fill="x", pady=(12, 4))
         self.home_button = ctk.CTkButton(
-            section, text="⌂", command=self.show_home, width=34, height=34,
+            section, text="", command=self.show_home, width=34, height=34,
             corner_radius=17, fg_color=c["surface"], hover_color=c["surface_hover"],
             text_color=c["text"], font=(FONT_BOLD, 15), border_width=1,
             border_color=c["border"])
-        self.home_button.pack(side="right", padx=(6, 0))
+        self._icon_canvas(self.home_button, "home", c["text"]).place(relx=0.5, rely=0.5, anchor="center")
+        self.home_button.pack(side="left")
         self.refresh_button = ctk.CTkButton(
-            section, text="↻", command=self.on_refresh, width=34, height=34,
+            section, text="", command=self.on_refresh, width=34, height=34,
             corner_radius=17, fg_color=c["surface"], hover_color=c["surface_hover"],
             text_color=c["text"], font=(FONT_BOLD, 15), border_width=1,
             border_color=c["border"])
+        self._icon_canvas(self.refresh_button, "refresh", c["text"]).place(relx=0.5, rely=0.5, anchor="center")
         self.refresh_button.pack(side="right")
 
         self.cards = ctk.CTkScrollableFrame(shell, fg_color="transparent",
@@ -574,9 +1013,9 @@ class SuggestionUI:
             text_color=c["muted"], font=(FONT, 9), anchor="w")
         self.load_hint.pack(fill="x", padx=3, pady=(0, 3))
         self.search_button = ctk.CTkButton(
-            self.load_bar, text="⌕  Chercher dans Serato", state="disabled",
+            self.load_bar, text="Chercher la piste", state="disabled",
             command=self._search_selected, height=40, corner_radius=20,
-            fg_color=c["surface"], hover_color=_blend(c["mint"], "#FFFFFF", 0.16),
+            fg_color=c["surface"], hover_color=_blend(c["accent"], "#FFFFFF", 0.16),
             text_color=c["dim"], text_color_disabled=c["dim"],
             font=(FONT_BOLD, 12), border_width=1, border_color=c["border"])
         self.search_button.pack(fill="x")
@@ -605,7 +1044,8 @@ class SuggestionUI:
         shell.pack(fill="both", expand=True, padx=34, pady=26)
 
         header = ctk.CTkFrame(shell, fg_color="transparent", corner_radius=0)
-        header.pack(fill="x", pady=(0, 20))
+        # More space above heading (16) than below (8)
+        header.pack(fill="x", pady=(16, 8))
         heading = ctk.CTkFrame(header, fg_color="transparent", corner_radius=0)
         heading.pack(side="left", fill="x", expand=True)
         title_row = ctk.CTkFrame(heading, fg_color="transparent", corner_radius=0)
@@ -613,17 +1053,15 @@ class SuggestionUI:
         ctk.CTkLabel(title_row, text="Harmonic Mix", text_color=c["text"],
                      font=(FONT_LIGHT, 30)).pack(side="left")
         ctk.CTkLabel(title_row, text=f"  /  Dashboard  ·  v{APP_VERSION}",
-                     text_color=c["mint"], font=(FONT_LIGHT, 30)).pack(side="left")
-        ctk.CTkLabel(heading, text="Analyse de tes sets et de l'évolution de tes styles musicaux",
-                     text_color=c["muted"], font=(FONT, 12), anchor="w").pack(anchor="w", pady=(4, 0))
+                     text_color=c["accent"], font=(FONT_LIGHT, 30)).pack(side="left")
         self.stats_software_label = ctk.CTkLabel(
-            header, text="SERATO DJ", text_color=c["mint"], fg_color=c["mint_dark"],
+            header, text="SERATO DJ", text_color=c["accent"], fg_color=c["accent_dark"],
             corner_radius=14, height=28, width=104, font=(FONT_BOLD, 11), anchor="center")
         self.stats_software_label.pack(side="right", padx=(10, 16))
-        ctk.CTkLabel(header, text="●  Mise à jour auto · 5 s", text_color=c["muted"],
+        ctk.CTkLabel(header, text="Mise à jour auto · 5 s", text_color=c["muted"],
                      font=(FONT_BOLD, 11), anchor="e").pack(side="right", padx=(0, 14))
         ctk.CTkButton(
-            header, text="←  Accueil", command=self.show_home, height=40,
+            header, text="Accueil", command=self.show_home, height=40,
             corner_radius=20, fg_color=c["surface"], hover_color=c["surface_hover"],
             text_color=c["text"], font=(FONT_BOLD, 12), border_width=1,
             border_color=c["border"]).pack(side="right")
@@ -632,77 +1070,61 @@ class SuggestionUI:
                                       **self._scrollbar(c["background"]))
         body.pack(fill="both", expand=True)
 
+        # Hero-metric KPI row: big number, small label below (not eyebrow above)
         kpi_row = ctk.CTkFrame(body, fg_color="transparent", corner_radius=0)
         kpi_row.pack(fill="x", pady=(0, 12))
         self.stats_kpi_values = {}
-        accents = (c["mint"], c["orange"], c["gold"], c["violet"])
-        for index, (key, title) in enumerate((
-            ("sessions", "Sets analysés"),
-            ("tracks", "Morceaux joués"),
-            ("transition_count", "Transitions rejouées"),
-            ("distinct_transitions", "Enchaînements distincts"),
+        for index, (key, label_text) in enumerate((
+            ("sessions", "SETS ANALYSÉS"),
+            ("tracks", "MORCEAUX JOUÉS"),
+            ("transition_count", "TRANSITIONS REJOUÉES"),
+            ("distinct_transitions", "ENCHAÎNEMENTS DISTINCTS"),
         )):
-            accent = accents[index]
-            card = ctk.CTkFrame(kpi_row, fg_color=c["surface"], corner_radius=RADIUS_TILE,
+            card = ctk.CTkFrame(kpi_row, fg_color=c["surface"], corner_radius=RADIUS_CARD,
                                 border_width=1, border_color=c["border"])
             card.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 10, 0))
             kpi_row.grid_columnconfigure(index, weight=1, uniform="kpi")
-            ctk.CTkLabel(card, text=title, text_color=c["muted"],
-                         font=(FONT_BOLD, 11), anchor="w").pack(anchor="w", padx=20,
-                                                                pady=(16, 2))
-            icon = tk.Canvas(card, width=32, height=32, bg=c["surface"],
-                             highlightthickness=0, bd=0)
-            icon.place(relx=1.0, x=-18, y=14, anchor="ne")
-            self._draw_kpi_icon(icon, key, accent, c["surface"])
-            value = ctk.CTkLabel(card, text="—", text_color=c["text"],
-                                 font=(FONT_LIGHT, 38), anchor="w")
-            value.pack(anchor="w", padx=20, pady=(0, 6))
-            meter = LedMeter(card, c["surface"], accent, segments=20, height=5)
-            meter.pack(fill="x", padx=20, pady=(0, 16))
-            meter.set(1)
+            # Hero metric: big number first
+            value = ctk.CTkLabel(card, text="0", text_color=c["text"],
+                                 font=(FONT_LIGHT, 38), anchor="center")
+            value.pack(anchor="center", padx=20, pady=(18, 2))
+            # Small label below the number
+            ctk.CTkLabel(card, text=label_text, text_color=c["muted"],
+                         font=(FONT, 9), anchor="center").pack(anchor="center", padx=20,
+                                                                pady=(0, 14))
             self.stats_kpi_values[key] = value
 
         analytics = ctk.CTkFrame(body, fg_color="transparent", corner_radius=0)
         analytics.pack(fill="both", expand=True)
         analytics.grid_columnconfigure(0, weight=7, uniform="analytics")
         analytics.grid_columnconfigure(1, weight=4, uniform="analytics")
+        # Transitions card - no eyebrow label
         transitions_card = ctk.CTkFrame(analytics, fg_color=c["surface"],
-                                        corner_radius=RADIUS_TILE, border_width=1,
+                                        corner_radius=RADIUS_CARD, border_width=1,
                                         border_color=c["border"])
         transitions_card.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        ctk.CTkLabel(transitions_card, text="Enchaînements les plus fréquents",
-                     text_color=c["text"], font=(FONT_BOLD, 14), anchor="w").pack(
-                         anchor="w", padx=22, pady=(18, 8))
         self.stats_transitions_list = ctk.CTkScrollableFrame(
             transitions_card, fg_color="transparent", corner_radius=0,
             **self._scrollbar(c["surface"]))
-        self.stats_transitions_list.pack(fill="both", expand=True, padx=10, pady=(0, 12))
+        self.stats_transitions_list.pack(fill="both", expand=True, padx=10, pady=(14, 12))
 
+        # Destinations card - no eyebrow label
         destinations_card = ctk.CTkFrame(analytics, fg_color=c["surface"],
-                                         corner_radius=RADIUS_TILE, border_width=1,
+                                         corner_radius=RADIUS_CARD, border_width=1,
                                          border_color=c["border"])
         destinations_card.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
-        ctk.CTkLabel(destinations_card, text="Pistes les plus souvent enchaînées",
-                     text_color=c["text"], font=(FONT_BOLD, 14), anchor="w",
-                     wraplength=320, justify="left").pack(anchor="w", padx=22, pady=(18, 8))
         self.stats_destinations_list = ctk.CTkScrollableFrame(
             destinations_card, fg_color="transparent", corner_radius=0,
             **self._scrollbar(c["surface"]))
-        self.stats_destinations_list.pack(fill="both", expand=True, padx=10, pady=(0, 12))
+        self.stats_destinations_list.pack(fill="both", expand=True, padx=10, pady=(14, 12))
 
-        trend_card = ctk.CTkFrame(body, fg_color=c["surface"], corner_radius=RADIUS_TILE,
+        # Trend card - no eyebrow label
+        trend_card = ctk.CTkFrame(body, fg_color=c["surface"], corner_radius=RADIUS_CARD,
                                   border_width=1, border_color=c["border"])
         trend_card.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(trend_card, text="Styles musicaux au fil des sets",
-                     text_color=c["text"], font=(FONT_BOLD, 14), anchor="w").pack(
-                         anchor="w", padx=22, pady=(18, 0))
-        ctk.CTkLabel(trend_card,
-                     text="Évolution des genres par set · titres, transitions et BPM moyen à droite.",
-                     text_color=c["muted"], font=(FONT, 11), anchor="w").pack(
-                         anchor="w", padx=22, pady=(3, 0))
         self.stats_genre_chart = tk.Canvas(trend_card, height=430, bg=c["surface"],
                                            highlightthickness=0, bd=0)
-        self.stats_genre_chart.pack(fill="x", padx=18, pady=(2, 14))
+        self.stats_genre_chart.pack(fill="x", padx=18, pady=(18, 14))
 
         self.stats_footer = ctk.CTkLabel(
             body, text="Les statistiques sont calculées localement depuis ton historique.",
@@ -734,16 +1156,16 @@ class SuggestionUI:
                                 border_color=c["border"])
             line.pack(fill="x", padx=2, pady=3)
             ctk.CTkLabel(line, text=f"{rank:02}", width=30, height=30, corner_radius=15,
-                         fg_color=c["mint_dark"], text_color=c["mint"],
+                         fg_color=c["accent_dark"], text_color=c["accent"],
                          font=(FONT_BOLD, 10)).pack(side="left", padx=10, pady=8)
             source_cover = ctk.CTkLabel(line, text="HM", width=36, height=36,
-                                        fg_color=c["surface"], text_color=c["violet"],
+                                        fg_color=c["surface"], text_color=c["electric"],
                                         corner_radius=RADIUS_THUMB - 4,
                                         font=(FONT_BOLD, 9))
             source_cover.pack(side="left", padx=(0, 4), pady=6)
             self._request_cover(row["source_path"], source_cover, 36)
             target_cover = ctk.CTkLabel(line, text="HM", width=36, height=36,
-                                        fg_color=c["surface"], text_color=c["mint"],
+                                        fg_color=c["surface"], text_color=c["accent"],
                                         corner_radius=RADIUS_THUMB - 4,
                                         font=(FONT_BOLD, 9))
             target_cover.pack(side="left", padx=(0, 8), pady=6)
@@ -756,7 +1178,7 @@ class SuggestionUI:
                          font=(FONT_BOLD, 12), anchor="w", justify="left",
                          wraplength=520).pack(fill="x")
             ctk.CTkLabel(line, text=self._format_compact(row["count"]), width=62,
-                         text_color=c["mint"], font=(FONT_BOLD, 14)).pack(side="right",
+                         text_color=c["accent"], font=(FONT_BOLD, 14)).pack(side="right",
                                                                          padx=14)
 
         destinations = stats["destinations"]
@@ -770,10 +1192,10 @@ class SuggestionUI:
                                border_color=c["border"])
             row.pack(fill="x", padx=2, pady=3)
             ctk.CTkLabel(row, text=f"{rank:02}", width=30, height=30, corner_radius=15,
-                         fg_color=c["violet_dark"], text_color=c["violet"],
+                         fg_color=c["electric_dark"], text_color=c["electric"],
                          font=(FONT_BOLD, 9)).pack(side="left", padx=10, pady=8)
             cover_label = ctk.CTkLabel(row, text="HM", width=38, height=38,
-                                       fg_color=c["surface"], text_color=c["violet"],
+                                       fg_color=c["surface"], text_color=c["electric"],
                                        corner_radius=RADIUS_THUMB - 4,
                                        font=(FONT_BOLD, 9))
             cover_label.pack(side="left", padx=(0, 8), pady=6)
@@ -782,7 +1204,7 @@ class SuggestionUI:
                          font=(FONT_BOLD, 12), anchor="w", justify="left",
                          wraplength=250).pack(side="left", fill="x", expand=True)
             ctk.CTkLabel(row, text=self._format_compact(item["count"]), width=58,
-                         text_color=c["violet"], font=(FONT_BOLD, 13)).pack(side="right",
+                         text_color=c["electric"], font=(FONT_BOLD, 13)).pack(side="right",
                                                                             padx=12)
 
         state = "session en cours" if stats["active_session"] else "dernière session archivée"
@@ -983,7 +1405,7 @@ class SuggestionUI:
                                text="Les styles apparaîtront dès qu'un set avec des tags "
                                     "de genre sera analysé.")
             return
-        colors = [c["mint"], c["orange"], c["gold"], c["violet"]]
+        colors = [c["accent"], c["orange"], c["electric"], c["amber"]]
         totals = Counter()
         for session in data:
             totals.update({name: int(count)
@@ -1091,32 +1513,78 @@ class SuggestionUI:
         self.topmost = bool(enabled)
         self.root.attributes("-topmost", self.topmost)
         c = COLORS
-        self.pin_button.configure(
-            text="●  Épinglé" if self.topmost else "○  Libre",
-            fg_color=c["mint_dark"] if self.topmost else c["surface"],
-            hover_color=c["surface_hover"],
-            text_color=c["mint"] if self.topmost else c["muted"],
-            border_color=c["mint_dark"] if self.topmost else c["border"])
+        if self.topmost:
+            # État épinglé : fond orange, texte foncé, pas de hover
+            self.pin_button.configure(
+                text="●  Épinglé",
+                fg_color=c["amber"],
+                text_color="#14100C",
+                border_color=c["amber"],
+                border_width=2,
+                hover_color=c["amber"])
+        else:
+            # État libre : standard
+            self.pin_button.configure(
+                text="Libre",
+                fg_color=c["surface"],
+                text_color=c["muted"],
+                border_color=c["surface"],
+                border_width=1,
+                hover_color=c["surface_hover"])
+
+    def _fade_to_page(self, page, geometry=None):
+        """Transition par fondu (120 ms) avant d'afficher une page.
+        Un overlay noir s'épaissit puis s'évanouit ; la page cible est
+        tkraise() une fois l'animation terminée."""
+        c = COLORS
+        if not page.winfo_exists():
+            return
+        overlay = tk.Canvas(self.page_host, bg=c["background"], highlightthickness=0, bd=0)
+        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        # La page actuelle est masquée par l'overlay ; on la relève après.
+        page.tkraise()
+        page.lower(overlay)
+        token = {"overlay": overlay, "page": page}
+
+        def step(frame):
+            if not overlay.winfo_exists():
+                return
+            progress = min(1.0, frame / 8)
+            eased = progress * progress * (3 - 2 * progress)  # smoothstep
+            try:
+                overlay.create_rectangle(0, 0, 1, 1, fill=_blend(c["background"],
+                                                                  "#000000", eased * 0.85))
+            except tk.TclError:
+                return
+            if progress < 1:
+                self.root.after(15, step, frame + 1)
+            else:
+                try:
+                    overlay.destroy()
+                except tk.TclError:
+                    pass
+
+        step(1)
 
     def show_home(self):
         self.root.attributes("-fullscreen", False)
         self.active_page = "home"
         self._set_page_geometry(470, 850)
-        self.home_page.tkraise()
+        self._fade_to_page(self.home_page)
 
     def show_dashboard(self):
         self.root.attributes("-fullscreen", False)
         self.active_page = "suggestions"
         self._set_page_geometry(470, 850)
-        self.dashboard_page.tkraise()
+        self._fade_to_page(self.dashboard_page)
 
     def show_stats(self, stats):
         self.active_page = "stats"
         self._render_stats(stats)
         self.root.attributes("-fullscreen", True)
-        self.stats_page.tkraise()
+        self._fade_to_page(self.stats_page)
         # Le canvas des genres est dimensionné une fois la page affichée.
-        self.root.after(60, self._draw_stats_charts)
+        self.root.after(180, self._draw_stats_charts)
         self.root.bind("<Configure>", self._on_stats_resize)
 
     def _on_stats_resize(self, event=None):
@@ -1139,7 +1607,7 @@ class SuggestionUI:
 
     def set_profile(self, name):
         self.profile_name = name
-        self.home_profile_button.configure(text=f"{name}  ▾")
+        self.home_profile_button.configure(text=f"{name}")
         self.home_username_label.configure(text=f" {name}")
         self.home_track_label.configure(text=f"En attente de {self._software_name()}")
 
@@ -1154,22 +1622,33 @@ class SuggestionUI:
         self.home_software_caption.configure(text=f"{label}  ·  Compagnon de mix")
         self.current_label.configure(text=f"En attente de {label}")
         self.home_track_label.configure(text=f"En attente de {label}")
-        self.search_button.configure(text=f"⌕  Chercher dans {label}")
+        self.search_button.configure(text=f"Chercher dans {label}")
         self.load_hint.configure(text=f"Sélectionne un morceau pour le rechercher dans {label}")
         self.home_open_button.configure(
-            text=f"Découvrir mes suggestions {label}   →")
+            text=f"Découvrir mes suggestions {label}")
 
     def _update_software_buttons(self):
         c = COLORS
         for software_id, button in self.software_buttons.items():
             selected = software_id == self.software
-            button.configure(
-                fg_color=c["mint_dark"] if selected else c["surface"],
-                text_color=c["mint"] if selected else c["muted"],
-                border_color=c["mint"] if selected else c["surface"])
+            if selected:
+                # Sélectionné : fond plus profond, texte accent, bordure accent, pas de hover
+                button.configure(
+                    fg_color=c["surface_2"],
+                    text_color=c["accent"],
+                    border_color=c["accent"],
+                    border_width=2,
+                    hover_color=c["surface_2"])
+            else:
+                button.configure(
+                    fg_color=c["surface"],
+                    text_color=c["muted"],
+                    border_color=c["surface"],
+                    border_width=1,
+                    hover_color=c["surface_hover"])
 
     def show_error(self, message):
-        self.status_label.configure(text="● Erreur", text_color=COLORS["gold"])
+        self.status_label.configure(text="Erreur", text_color=COLORS["amber"])
         self.reason_label.configure(text=message)
 
     # ------------------------------------------------------------------
@@ -1180,44 +1659,44 @@ class SuggestionUI:
         enabled = state == "normal"
         self.search_button.configure(
             state=state,
-            fg_color=c["mint"] if enabled else c["surface"],
-            hover_color=_blend(c["mint"], "#FFFFFF", 0.16),
+            fg_color=c["accent"] if enabled else c["surface"],
+            hover_color=_blend(c["accent"], "#FFFFFF", 0.16),
             text_color="#14100C" if enabled else c["dim"],
-            border_color=c["mint"] if enabled else c["border"])
+            border_color=c["accent"] if enabled else c["border"])
 
     def _search_selected(self):
         if self.selected_suggestion is not None:
             self._set_search_state("disabled")
+            self.loading.show(f"Recherche dans {self._software_name()}…")
             self.load_hint.configure(
                 text=f"Recherche progressive dans {self._software_name()}…",
-                text_color=COLORS["violet"])
+                text_color=COLORS["electric"])
             self.on_search(self.selected_suggestion)
 
     def show_search_result(self, message, success=True, busy=False, pause_refresh=False):
-        color = COLORS["mint"] if success else COLORS["gold"]
+        color = COLORS["accent"] if success else COLORS["amber"]
         self.load_hint.configure(text=message, text_color=color)
         self._set_search_state(
             "disabled" if busy else
             ("normal" if self.selected_suggestion is not None else "disabled"))
         self.refresh_button.configure(state="disabled" if busy or pause_refresh else "normal")
+        if not busy:
+            self.loading.hide()
 
     # ------------------------------------------------------------------
     # Rendu principal
     # ------------------------------------------------------------------
     def render(self, title, detail, status, status_color, suggestions,
                session_date="", session_detail="", cover_path=None):
-        is_playing = "EN DIRECT" in status or status == "● SERATO"
+        is_playing = "EN DIRECT" in status or status == "SERATO"
         self.current_label.configure(text=title)
         self.detail_label.configure(text=detail)
         self.home_track_label.configure(text=session_date or "Aucune session détectée")
         self.home_detail_label.configure(text=session_detail or
                                          "Choisis Serato DJ ou Traktor ci-dessus")
-        self.home_status_label.configure(text="Dernière session", text_color=status_color)
-        self.current_section_label.configure(
-            text="En cours" if is_playing else "Dernière session",
-            text_color=COLORS["mint"] if is_playing else COLORS["muted"])
         self.status_label.configure(text=status, text_color=status_color)
         self._set_equalizer(is_playing)
+        self._set_rec(is_playing)
         self._request_cover(cover_path, self.current_cover_label, 60)
         self._render_cards(suggestions)
 
@@ -1234,13 +1713,30 @@ class SuggestionUI:
             text_color=c["muted"])
         if not suggestions:
             empty_message = (
-                "Aucune session Traktor archivée. Ferme Traktor après un set pour importer son historique."
+                "Aucune session Traktor archivée."
                 if self.software == "traktor" else
-                "Pas encore de suggestion pour cette piste. Joue quelques morceaux puis actualise l'historique."
+                "Pas encore de suggestion pour cette piste."
             )
-            ctk.CTkLabel(self.cards, text=empty_message, text_color=c["muted"],
-                         font=(FONT, 12), anchor="w", justify="left",
-                         wraplength=400).pack(fill="x", padx=6, pady=16)
+            empty_recovery = (
+                "Ferme Traktor après un set pour importer son historique."
+                if self.software == "traktor" else
+                "Joue quelques morceaux, puis actualise l'historique."
+            )
+            empty_frame = ctk.CTkFrame(self.cards, fg_color=c["surface"],
+                                       corner_radius=RADIUS_CARD,
+                                       border_width=1, border_color=c["border"])
+            empty_frame.pack(fill="x", padx=6, pady=16)
+            icon = tk.Canvas(empty_frame, width=48, height=48, bg=c["surface"],
+                             highlightthickness=0, bd=0)
+            icon.pack(pady=(18, 6))
+            stroke = 2
+            icon.create_oval(14, 14, 34, 34, outline=c["dim"], width=stroke)
+            icon.create_line(30, 30, 40, 40, fill=c["dim"], width=stroke,
+                             capstyle="round")
+            ctk.CTkLabel(empty_frame, text=empty_message, text_color=c["text"],
+                         font=(FONT_BOLD, 13), anchor="center").pack(pady=(0, 4))
+            ctk.CTkLabel(empty_frame, text=empty_recovery, text_color=c["muted"],
+                         font=(FONT, 11), anchor="center").pack(pady=(0, 18))
             return
         for rank, suggestion in enumerate(suggestions, 1):
             self._build_card(rank, suggestion)
@@ -1270,9 +1766,19 @@ class SuggestionUI:
         card.pack(fill="x", padx=2, pady=4)
         self._cards.append((card, tier))
 
-        # Tranche verticale à la couleur du palier (comme une voie de console).
+        # Micro-glow interne : frame imbriquée avec bordure subtile pour l'effet "depth"
+        glow_frame = ctk.CTkFrame(card, fg_color="transparent", corner_radius=RADIUS_CARD - 1,
+                                   border_width=1, border_color=c["glow_subtle"])
+        glow_frame.place(relx=0, rely=0, relwidth=1, relheight=1)
+        card._hm_glow = glow_frame
+
+        # Tranche verticale à la couleur du palier (comme une voie de console) —
+        # avec état glow pour survol/sélection.
         spine = ctk.CTkFrame(card, width=4, height=1, fg_color=tier, corner_radius=2)
         spine.pack(side="left", fill="y", padx=(11, 0), pady=14)
+        card._hm_spine = spine
+        card._hm_spine_tier = tier
+        card._hm_rest = c["border"]
         content = ctk.CTkFrame(card, fg_color="transparent", corner_radius=0)
         content.pack(side="left", fill="both", expand=True)
 
@@ -1280,7 +1786,7 @@ class SuggestionUI:
         body.pack(fill="x", padx=12, pady=(11, 0))
 
         cover_label = ctk.CTkLabel(body, text="HM", width=56, height=56,
-                                   fg_color=c["surface_2"], text_color=tier,
+                                   fg_color=c["surface_2"], text_color=c["text"],
                                    corner_radius=RADIUS_THUMB, font=(FONT_BOLD, 12))
         cover_label.pack(side="left", padx=(0, 11), anchor="n")
         self._request_cover(suggestion.path, cover_label, 56)
@@ -1326,13 +1832,13 @@ class SuggestionUI:
             chips.append(("♪", tempo, c["surface_2"], c["text"]))
         if suggestion.camelot:
             chips.append(("◈", f"{suggestion.camelot} · {relation}",
-                          c["surface_2"], c["violet"]))
+                          c["surface_2"], c["text"]))
         elif suggestion.key:
-            chips.append(("◈", suggestion.key, c["surface_2"], c["violet"]))
+            chips.append(("◈", suggestion.key, c["surface_2"], c["text"]))
         if suggestion.transition_count:
-            chips.append(("↻", f"{suggestion.transition_count}× EN SET", tier_bg, tier))
+            chips.append(("↻", f"{suggestion.transition_count}× EN SET", tier_bg, c["text"]))
         else:
-            chips.append(("+", "JAMAIS ENCHAÎNÉE", tier_bg, tier))
+            chips.append(("+", "JAMAIS ENCHAÎNÉE", tier_bg, c["text"]))
 
         chip_canvas = tk.Canvas(content, height=26, bg=c["surface"], highlightthickness=0, bd=0)
         chip_canvas.pack(fill="x", padx=14, pady=(8, 12))
@@ -1400,7 +1906,8 @@ class SuggestionUI:
                             "frame": 0, "frames": 18})
 
     def _tween_card(self, card, target, steps=7):
-        """Transition douce du contour de carte (survol et sélection)."""
+        """Transition douce du contour de carte (survol et sélection) + liseré glow sur la spine + micro-glow interne."""
+        c = COLORS
         try:
             start = card.cget("border_color")
             if not isinstance(start, str) or not start.startswith("#"):
@@ -1411,12 +1918,35 @@ class SuggestionUI:
         card._hm_tween = getattr(card, "_hm_tween", 0) + 1
         token = card._hm_tween
 
+        # Get glow frame start color
+        glow_start = c["border"]
+        if hasattr(card, "_hm_glow"):
+            try:
+                glow_start = card._hm_glow.cget("border_color")
+                if not isinstance(glow_start, str) or not glow_start.startswith("#"):
+                    glow_start = c["border"]
+            except tk.TclError:
+                glow_start = c["border"]
+
         def step(index):
             if getattr(card, "_hm_tween", None) != token or not card.winfo_exists():
                 return
             eased = 1 - (1 - index / steps) ** 3
             try:
                 card.configure(border_color=_blend(start, target, eased))
+                # Micro-glow interne animation
+                if hasattr(card, "_hm_glow"):
+                    glow_target = c["glow_strong"] if target == getattr(card, "_hm_spine_tier", None) else (
+                        c["glow_subtle"] if target == c["border_hover"] else c["border"])
+                    card._hm_glow.configure(border_color=_blend(glow_start, glow_target, eased))
+                # Glow sur la spine : sélectionné = tier color, survol = orange vif, repos = border
+                if hasattr(card, "_hm_spine"):
+                    if target == getattr(card, "_hm_spine_tier", None):  # sélectionné
+                        card._hm_spine.configure(fg_color=target)
+                    elif target == c["border_hover"]:  # survol
+                        card._hm_spine.configure(fg_color=_blend(c["accent"], c["surface"], 0.3))
+                    else:  # repos
+                        card._hm_spine.configure(fg_color=card._hm_spine_tier)
             except tk.TclError:
                 return
             if index < steps:
