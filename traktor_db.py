@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from serato_db import HistoryPlay, HistorySnapshot
+from styles import normalise_family
 
 
 def find_traktor_roots(home: Path | None = None) -> list[Path]:
@@ -181,7 +182,8 @@ class TraktorLibrary:
                 date_label = datetime.fromtimestamp(session_file.stat().st_mtime).strftime("%d/%m")
             except (OSError, OverflowError, ValueError):
                 date_label = f"Set {len(session_activity) + 1}"
-            genres = Counter(play.genre.strip() for play in session if play.genre.strip())
+            # Familles normalisées (styles.py) : mêmes catégories que Serato.
+            genres = Counter(family for play in session if (family := normalise_family(play.genre)))
             bpms = [play.bpm for play in session if play.bpm]
             session_activity.append({"label": date_label, "tracks": len(session),
                                      "transitions": transition_total,

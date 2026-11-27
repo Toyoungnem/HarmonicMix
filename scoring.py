@@ -347,7 +347,23 @@ def rank_candidates(current_path, current_meta: AudioMetadata, candidates, metad
         if base is None:
             # Aucune métadonnée des deux côtés : on ne peut rien affirmer.
             base = 0.0
-        score = 100 * base
+
+        # Ajustements de contexte, appliqués avant l'échelle 0-100 pour que le
+        # score affiché reste toujours dans 0-100 (le bonus de tendance ne
+        # doit jamais dépasser le haut de la jauge).
+        momentum_adjustment = 0.0
+        if bpm_momentum and current.bpm and meta.bpm and bpm_ratio == 1.0:
+            directed_delta = (meta.bpm - current.bpm) * bpm_momentum
+            if 0 < directed_delta <= 8:
+                momentum_adjustment = 0.03
+            elif directed_delta < -5:
+                momentum_adjustment = -0.03
+        played_penalty = 1.0
+        if path.casefold() in played:
+            played_penalty *= 0.82
+        if path.casefold() in recent:
+            played_penalty *= 0.68
+        score = 100 * max(0.0, min(1.0, base + momentum_adjustment)) * played_penalty
 
         # Classement des couleurs : les enchaînements réellement pratiqués
         # passent devant les propositions théoriques.
@@ -369,20 +385,6 @@ def rank_candidates(current_path, current_meta: AudioMetadata, candidates, metad
             if style is not None and style < 0.35:
                 continue
             category = "blue"
-
-        momentum_adjustment = 0.0
-        if bpm_momentum and current.bpm and meta.bpm and bpm_ratio == 1.0:
-            directed_delta = (meta.bpm - current.bpm) * bpm_momentum
-            if 0 < directed_delta <= 8:
-                momentum_adjustment = 3.0
-            elif directed_delta < -5:
-                momentum_adjustment = -3.0
-        score += momentum_adjustment
-
-        if path.casefold() in played:
-            score *= 0.82
-        if path.casefold() in recent:
-            score *= 0.68
 
         notes = []
         if count:

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from styles import normalise_family
+
 
 SERATO_DB = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Serato" / "Library" / "master.sqlite"
 
@@ -260,7 +262,10 @@ class SeratoLibrary:
                 date_label = datetime.fromtimestamp(int(session_timestamp)).strftime("%d/%m")
             except (TypeError, ValueError, OSError, OverflowError):
                 date_label = f"Set {len(session_activity) + 1}"
-            genres = Counter(play.genre.strip() for play in session_plays_for_stats if play.genre.strip())
+            # Chronologie des styles : familles normalisées (styles.py), pas
+            # les tags bruts — « House Music » et « music » n'apprennent rien.
+            genres = Counter(family for play in session_plays_for_stats
+                             if (family := normalise_family(play.genre)))
             bpms = [play.bpm for play in session_plays_for_stats if play.bpm]
             session_activity.append({
                 "label": date_label,

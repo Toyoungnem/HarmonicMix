@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import ctypes
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -57,6 +58,7 @@ class SuggestionApp:
         self.search_busy = False
         self.search_refresh_pause_until = 0.0
         self.search_cooldown_generation = 0
+        self._closing = False
         self.cover_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hm-cover")
         self.cover_requests = set()
         self.ui = SuggestionUI(
@@ -207,6 +209,8 @@ class SuggestionApp:
             return False
 
     def refresh(self, schedule=True, show_loading=False):
+        if self._closing:
+            return
         if self.search_busy or time.monotonic() < self.search_refresh_pause_until:
             if show_loading:
                 self.ui.loading.hide()
@@ -220,13 +224,16 @@ class SuggestionApp:
                 snapshot = self.traktor_library.load(force=not schedule)
                 self.using_serato_database = False
                 self.using_traktor = True
-                if snapshot and snapshot.plays and snapshot.current_play:
+                if snapshot and snapshot.plays:
                     changed = snapshot.signature != self.last_native_signature
                     if changed or self.current_play is None:
                         self.native_snapshot = snapshot
                         self.history_plays = snapshot.plays
                         self.session_plays = snapshot.current_session_plays
-                        self.current_play = snapshot.current_play
+                        # L'historique existe : la session archivée peut manquer
+                        # de piste courante, on retombe sur la dernière jouée.
+                        self.current_play = snapshot.current_play or max(
+                            snapshot.plays, key=lambda p: p.start_time, default=None)
                         self.native_metadata = {
                             play.path.casefold(): AudioMetadata(play.bpm, play.key,
                                                                play.genre or None,
@@ -236,19 +243,21 @@ class SuggestionApp:
                         self.legacy_transition_counts = {}
                         self.last_native_signature = snapshot.signature
                         self._update_display()
-                else:
-                    self.native_snapshot = snapshot
-                    self.current_play = None
-                    self.history_plays = []
-                    self.session_plays = []
-                    self.native_metadata = {}
-                    roots = find_traktor_roots()
-                    location = str(roots[0]) if roots else (
-                        str(Path.home() / "Documents" / "Native Instruments" / "Traktor*"))
-                    self.ui.render(
-                        "Aucune session Traktor archivée", location,
-                        "HISTORIQUE TRAKTOR INTROUVABLE", COLORS["gold"], [],
-                    )
+                    else:
+                        # Historique présent mais sans piste courante
+                        # exploitable : on reste sur l'état affiché.
+                        self.native_snapshot = snapshot
+                        self.current_play = None
+                        self.history_plays = []
+                        self.session_plays = []
+                        self.native_metadata = {}
+                        roots = find_traktor_roots()
+                        location = str(roots[0]) if roots else (
+                            str(Path.home() / "Documents" / "Native Instruments" / "Traktor*"))
+                        self.ui.render(
+                            "Aucune session Traktor archivée", location,
+                            "HISTORIQUE TRAKTOR INTROUVABLE", COLORS["gold"], [],
+                        )
             else:
                 self.using_traktor = False
                 self.traktor_library = TraktorLibrary()
@@ -277,7 +286,10 @@ class SuggestionApp:
                     if changed or self.current_play is None:
                         self._load_session_fallback(newest)
                         self._update_display()
-        except (OSError, ValueError, ET.ParseError) as exc:
+        except (OSError, ValueError, ET.ParseError, sqlite3.Error) as exc:
+            # sqlite3.Error : Serato peut verrouiller sa base pendant qu'on la
+            # lit (il l'écrit en continu). On affiche l'erreur sans planter, et
+            # le prochain cycle de 5 s réessaiera.
             self.ui.show_error(f"Lecture impossible : {exc}")
         finally:
             if show_loading:
@@ -467,6 +479,8 @@ class SuggestionApp:
             except Exception:
                 data = None
             self.cover_requests.discard(key)
+            if self._closing:
+                return
             try:
                 self.root.after(0, self.ui.set_cover, str(path), data)
             except Exception:
@@ -515,7 +529,7 @@ class SuggestionApp:
         self.root.after(4000, lambda: self._resume_search_refresh(generation))
 
     def _resume_search_refresh(self, generation):
-        if generation != self.search_cooldown_generation:
+        if self._closing or generation != self.search_cooldown_generation:
             return
         self.search_refresh_pause_until = 0.0
         if not self.search_busy:
@@ -533,9 +547,26 @@ class SuggestionApp:
         return clean(title) or clean(Path(path).stem), clean(artist)
 
     def close(self):
-        self.native_library.close()
-        self.cover_executor.shutdown(wait=False, cancel_futures=True)
-        self.root.destroy()
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            self.native_library.close()
+        except Exception:
+            pass
+        try:
+            self.cover_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            # Un widget à moitié construit ou déjà détruit peut faire avorter
+            # destroy() : on force la destruction Tcl brute pour fermer quand même.
+            try:
+                self.root.tk.call("destroy", self.root._w)
+            except Exception:
+                os._exit(0)  # dernier recours : garantir l'arrêt du processus
 
 
 def main():

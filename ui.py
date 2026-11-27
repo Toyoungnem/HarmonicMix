@@ -85,7 +85,7 @@ FONT = "Segoe UI"
 FONT_BOLD = "Segoe UI Semibold"
 FONT_LIGHT = "Segoe UI Light"
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 # Nom court de chaque palier, affiché sur la carte à côté du rang.
 TIER_LABELS = {
@@ -128,20 +128,20 @@ def _rounded(canvas, x0, y0, x1, y1, radius, fill):
 
 
 class LedMeter(tk.Canvas):
-    """Jauge à segments façon VU-mètre : segments arrondis, dégradé de couleur
-    et décroissance lente (un segment s'éteint en douceur après un pic)."""
+    """Jauge de compatibilité : piste sombre pleine largeur, portion éclairée
+    avec pointe lumineuse et repère de pic. L'ancien rendu segmenté (segments
+    espacés) se lisait comme des pointillés ; ici la barre est continue."""
 
-    def __init__(self, parent, background, color, segments=26, height=6):
+    def __init__(self, parent, background, color, segments=24, height=4):
         super().__init__(parent, height=height, bg=background, highlightthickness=0, bd=0)
         self._color = color
-        self._segments = segments
+        self._segments = max(8, segments)
         self._height = height
-        self._off = _blend(background, COLORS["border"], 0.7)
+        self._off = _blend(background, COLORS["border"], 0.9)
         self._value = 0.0
         self._target = 0.0
         self._peak = 0.0
         self._job = None
-        self._rects = []
         self.bind("<Configure>", lambda _event: self._draw())
 
     def set(self, fraction, animate=True):
@@ -160,19 +160,29 @@ class LedMeter(tk.Canvas):
         self._decay()
 
     def _decay(self):
+        if not self.winfo_exists():
+            self._job = None
+            return
         if self._job is not None:
             try:
                 self.winfo_toplevel().after_cancel(self._job)
             except (ValueError, tk.TclError):
                 pass
-        if self._value < self._target:
+        if abs(self._value - self._target) < 0.004:
+            self._value = self._target
+        else:
             self._value += (self._target - self._value) * 0.35
-        elif self._value > self._target:
-            self._value += (self._target - self._value) * 0.18
-        self._peak = max(self._peak * 0.92, self._value)
-        self._draw()
-        if abs(self._value - self._target) > 0.005 or self._peak > self._value + 0.01:
-            self._job = self.winfo_toplevel().after(24, self._decay)
+        self._peak = max(self._peak * 0.94, self._value)
+        try:
+            self._draw()
+        except tk.TclError:
+            self._job = None
+            return
+        if self._value != self._target or self._peak > self._value + 0.015:
+            try:
+                self._job = self.winfo_toplevel().after(24, self._decay)
+            except tk.TclError:
+                self._job = None
         else:
             self._job = None
 
@@ -181,27 +191,21 @@ class LedMeter(tk.Canvas):
         if width <= 1:
             return
         self.delete("all")
-        gap = 3
-        count = self._segments
-        step = (width - gap * (count - 1)) / count
-        radius = min(self._height / 2, step / 2)
-        lit = self._value * count
-        peak = self._peak * count
-        for index in range(count):
-            x0 = index * (step + gap)
-            if index + 0.5 <= lit:
-                brightness = 0.45 + 0.55 * index / max(1, count - 1)
-                color = _blend(self._off, self._color, brightness)
-            elif index + 0.5 <= peak:
-                color = _blend(self._off, self._color, 0.5)
-            else:
-                color = self._off
-            if step > self._height:
-                self.create_line(x0 + radius, radius, x0 + step - radius, radius,
-                                 fill=color, width=self._height, capstyle="round")
-            else:
-                _rounded(self, x0, 0, x0 + step, self._height,
-                         radius=radius, fill=color)
+        h = self._height
+        # Piste sombre pleine largeur.
+        _rounded(self, 0, 0, width - 1, h - 1, h / 2, fill=self._off)
+        lit = max(0.0, min(1.0, self._value)) * (width - 1)
+        if lit >= 2:
+            # Corps de la barre (atténué) puis pointe pleine couleur.
+            _rounded(self, 0, 0, lit, h - 1, h / 2,
+                     fill=_blend(self._off, self._color, 0.55))
+            tip = max(10.0, (width - 1) * 0.10)
+            _rounded(self, max(0.0, lit - tip), 0, lit, h - 1, h / 2, fill=self._color)
+        # Repère de pic, façon VU-mètre.
+        if self._peak > self._value + 0.02:
+            px = (width - 1) * min(1.0, self._peak)
+            self.create_line(px, 0, px, h,
+                             fill=_blend(self._color, "#FFFFFF", 0.30), width=1)
 
 
 class LoadingScreen:
@@ -244,7 +248,6 @@ class LoadingScreen:
         self._label.place(relx=0.5, rely=0.72, anchor="center")
         self._bar = ctk.CTkProgressBar(card, fg_color=c["surface_2"],
                                       progress_color=c["accent"],
-                                      progress_color_hover=c["amber"],
                                       corner_radius=RADIUS_BUTTON, height=6,
                                       width=170)
         self._bar.place(relx=0.5, rely=0.86, anchor="center")
@@ -259,7 +262,7 @@ class LoadingScreen:
                 self._label.configure(text=message)
 
     def _pulse_loop(self):
-        if self.overlay is None or not self.overlay.winfo_exists():
+        if self._closing or self.overlay is None or not self.overlay.winfo_exists():
             return
         self._pulse = (self._pulse + 0.08) % (2 * math.pi)
         if self._progress < self._target:
@@ -339,6 +342,7 @@ class SuggestionUI:
         self.profile_name = profile_name
         self.software = software
         self.topmost = True
+        self._closing = False
         self._selected = None
         self.selected_suggestion = None
         self.loading = LoadingScreen(self.root)
@@ -615,15 +619,12 @@ class SuggestionUI:
             canvas.create_polygon(pts, fill="", outline=color, width=stroke)
             return size - 4
         elif icon_key == "↻":  # transition count
-            # flèche circulaire
+            # flèche circulaire : arc ouvert + pointe tangentielle
             r = half - 2
-            canvas.create_arc(x - r, y - r, x + r, y + r, start=30, extent=270,
-                              style="arc", outline=color, width=stroke)
-            # pointe
-            head_x = x + r * 0.8
-            head_y = y - r * 0.5
-            canvas.create_polygon(head_x, head_y - 2, head_x + 3, head_y + 1, head_x - 1, head_y + 1,
-                                  fill=color, outline=color)
+            self._arc_line(canvas, x, y, r, 40, 300, color, stroke)
+            angle = math.radians(300)
+            self._arrow_head(canvas, x + r * math.cos(angle),
+                             y + r * math.sin(angle), 30, color, size / 24)
             return size
         elif icon_key == "+":  # jamais enchaînée
             # signe plus fin
@@ -656,44 +657,66 @@ class SuggestionUI:
             draw(canvas, color, size)
         return canvas
 
+    @staticmethod
+    def _arrow_head(canvas, x, y, direction, color, size):
+        """Petite pointe de flèche au point (x, y), orientée selon `direction`
+        (angle en degrés, sens horaire écran, 0 = est)."""
+        rad = math.radians(direction)
+        vx, vy = math.cos(rad), math.sin(rad)
+        px, py = -vy, vx
+        tip = 2.6 * size
+        base = 1.7 * size
+        canvas.create_polygon(
+            x + vx * tip, y + vy * tip,
+            x - vx * base * 0.6 + px * base, y - vy * base * 0.6 + py * base,
+            x - vx * base * 0.6 - px * base, y - vy * base * 0.6 - py * base,
+            fill=color, outline=color)
+
+    @staticmethod
+    def _arc_line(canvas, cx, cy, radius, start_deg, end_deg, color, width):
+        """Arc tracé en polyligne lissée (convention écran : degrés horaires,
+        0 = est, y vers le bas). On ne dépend pas de la convention interne de
+        create_arc, et la tangente finale reste calculable pour la pointe."""
+        steps = max(8, int(abs(end_deg - start_deg) / 6))
+        points = []
+        for index in range(steps + 1):
+            angle = math.radians(start_deg + (end_deg - start_deg) * index / steps)
+            points.extend((cx + radius * math.cos(angle),
+                           cy + radius * math.sin(angle)))
+        canvas.create_line(*points, fill=color, width=width,
+                           capstyle="round", joinstyle="round", smooth=True)
+        return math.radians(end_deg)
+
     def _draw_home_icon(self, canvas, color, size):
-        """Maison : toit + base, traits uniformes."""
-        stroke = max(1.6, size / 14)
+        """Maison : toit triangulaire, corps et porte, traits uniformes."""
+        stroke = max(1.6, size / 13)
         cx, cy = size / 2, size / 2
-        # toit
-        canvas.create_line(cx, cy - size * 0.18, cx - size * 0.34, cy + size * 0.04,
-                           fill=color, width=stroke, capstyle="round")
-        canvas.create_line(cx, cy - size * 0.18, cx + size * 0.34, cy + size * 0.04,
-                           fill=color, width=stroke, capstyle="round")
-        # murs
-        canvas.create_line(cx - size * 0.34, cy + size * 0.04,
-                           cx - size * 0.34, cy + size * 0.30, fill=color, width=stroke)
-        canvas.create_line(cx + size * 0.34, cy + size * 0.04,
-                           cx + size * 0.34, cy + size * 0.30, fill=color, width=stroke)
-        # base
-        canvas.create_line(cx - size * 0.34, cy + size * 0.30,
-                           cx + size * 0.34, cy + size * 0.30, fill=color, width=stroke)
-        # porte
-        canvas.create_line(cx, cy + size * 0.04, cx, cy + size * 0.30,
-                           fill=color, width=max(1.2, stroke * 0.7))
+        # Toit (une seule polyligne, coins lissés).
+        canvas.create_line(cx - size * 0.36, cy - size * 0.02,
+                           cx, cy - size * 0.34,
+                           cx + size * 0.36, cy - size * 0.02,
+                           fill=color, width=stroke,
+                           capstyle="round", joinstyle="round")
+        # Corps.
+        canvas.create_rectangle(cx - size * 0.27, cy - size * 0.02,
+                                cx + size * 0.27, cy + size * 0.34,
+                                outline=color, width=stroke)
+        # Porte.
+        canvas.create_line(cx, cy + size * 0.10, cx, cy + size * 0.34,
+                           fill=color, width=max(1.2, stroke * 0.75),
+                           capstyle="round")
 
     def _draw_refresh_icon(self, canvas, color, size):
-        """Flèche circulaire : deux arcs + pointe, un seul weight."""
-        stroke = max(1.6, size / 14)
+        """Flèche circulaire (sens horaire) : arc ouvert à droite + pointe."""
+        stroke = max(1.6, size / 13)
         cx, cy = size / 2, size / 2
         r = size * 0.30
-        # arc de gauche (haut → bas par la gauche)
-        canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=180, extent=180,
-                          style="arc", outline=color, width=stroke)
-        # pointe en haut
-        canvas.create_polygon(cx - r * 0.55, cy - r, cx - r * 0.95, cy - r - 2,
-                              cx - r * 0.95, cy - r + 2, fill=color, outline=color)
-        # arc de droite (bas → haut par la droite)
-        canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=0, extent=180,
-                          style="arc", outline=color, width=stroke)
-        # pointe en bas
-        canvas.create_polygon(cx + r * 0.55, cy + r, cx + r * 0.95, cy + r + 2,
-                              cx + r * 0.95, cy + r - 2, fill=color, outline=color)
+        self._arc_line(canvas, cx, cy, r, 40, 300, color, stroke)
+        angle = math.radians(300)
+        px = cx + r * math.cos(angle)
+        py = cy + r * math.sin(angle)
+        # Tangente au sens horaire : (-sin, cos) → 30° à l'extrémité 300°.
+        self._arrow_head(canvas, px, py, 30, color, size / 20)
 
     def _build_equalizer(self, parent, background):
         """Petit égaliseur : s'anime tant qu'un morceau est en cours."""
@@ -741,7 +764,7 @@ class SuggestionUI:
                 pass
 
     def _eq_loop(self):
-        if not self._eq_active:
+        if self._closing or not self._eq_active:
             return
         self._eq_tick += 1
         try:
@@ -757,7 +780,7 @@ class SuggestionUI:
     def _rec_loop(self):
         """Le point REC pulse (1 Hz) et le texte clignote quand l'appareil
         enregistre l'état Serato en direct. La waveform avance aussi."""
-        if not getattr(self, "_rec_active", False):
+        if self._closing or not getattr(self, "_rec_active", False):
             return
         c = COLORS
         self._rec_phase = getattr(self, "_rec_phase", 0.0) + 0.12
@@ -790,6 +813,7 @@ class SuggestionUI:
             self._rec_phase = 0.0
         if self._rec_active:
             try:
+                self.rec_canvas.pack(side="left", padx=(4, 0))
                 self.rec_canvas.itemconfigure(self._rec_dot, fill=c["rec"])
                 self.rec_canvas.itemconfigure(self._rec_text, fill=c["rec"])
                 self.rec_canvas.itemconfigure(self._rec_bg, fill=_blend(c["surface"], c["amber"], 0.2))
@@ -804,10 +828,9 @@ class SuggestionUI:
                 except (ValueError, tk.TclError):
                     pass
                 self._rec_job = None
+            # Hors lecture, le témoin REC est du bruit : on le masque.
             try:
-                self.rec_canvas.itemconfigure(self._rec_dot, fill=c["dim"])
-                self.rec_canvas.itemconfigure(self._rec_text, fill=c["dim"])
-                self.rec_canvas.itemconfigure(self._rec_bg, fill=c["surface"])
+                self.rec_canvas.pack_forget()
             except tk.TclError:
                 pass
 
@@ -902,6 +925,9 @@ class SuggestionUI:
                                              corner_radius=RADIUS_CARD,
                                              border_width=1, border_color=c["border"])
         self.home_status_card.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(self.home_status_card, text="DERNIÈRE SESSION",
+                     text_color=c["dim"], font=(FONT_BOLD, 9), anchor="w").pack(
+                         fill="x", padx=18, pady=(12, 0))
         self.home_track_label = ctk.CTkLabel(
             self.home_status_card, text="Aucune session détectée", text_color=c["text"],
             font=(FONT_BOLD, 17), anchor="w", justify="left", wraplength=330)
@@ -1035,6 +1061,9 @@ class SuggestionUI:
         self.load_bar.pack(side="bottom", fill="x", pady=(4, 0))
         self.cards.pack(fill="both", expand=True)
 
+        # L'app démarre épinglée : on synchronise le style du bouton avec cet état.
+        self.set_topmost(True)
+
     # ------------------------------------------------------------------
     # Dashboard / statistiques
     # ------------------------------------------------------------------
@@ -1155,9 +1184,9 @@ class SuggestionUI:
                                 corner_radius=RADIUS_ROW, border_width=1,
                                 border_color=c["border"])
             line.pack(fill="x", padx=2, pady=3)
-            ctk.CTkLabel(line, text=f"{rank:02}", width=30, height=30, corner_radius=15,
-                         fg_color=c["accent_dark"], text_color=c["accent"],
-                         font=(FONT_BOLD, 10)).pack(side="left", padx=10, pady=8)
+            ctk.CTkLabel(line, text=f"{rank:02}", width=24,
+                         text_color=c["accent"], font=(FONT_BOLD, 11),
+                         anchor="center").pack(side="left", padx=(12, 2), pady=8)
             source_cover = ctk.CTkLabel(line, text="HM", width=36, height=36,
                                         fg_color=c["surface"], text_color=c["electric"],
                                         corner_radius=RADIUS_THUMB - 4,
@@ -1191,9 +1220,9 @@ class SuggestionUI:
                                corner_radius=RADIUS_ROW, border_width=1,
                                border_color=c["border"])
             row.pack(fill="x", padx=2, pady=3)
-            ctk.CTkLabel(row, text=f"{rank:02}", width=30, height=30, corner_radius=15,
-                         fg_color=c["electric_dark"], text_color=c["electric"],
-                         font=(FONT_BOLD, 9)).pack(side="left", padx=10, pady=8)
+            ctk.CTkLabel(row, text=f"{rank:02}", width=24,
+                         text_color=c["electric"], font=(FONT_BOLD, 11),
+                         anchor="center").pack(side="left", padx=(12, 2), pady=8)
             cover_label = ctk.CTkLabel(row, text="HM", width=38, height=38,
                                        fg_color=c["surface"], text_color=c["electric"],
                                        corner_radius=RADIUS_THUMB - 4,
@@ -1608,7 +1637,7 @@ class SuggestionUI:
     def set_profile(self, name):
         self.profile_name = name
         self.home_profile_button.configure(text=f"{name}")
-        self.home_username_label.configure(text=f" {name}")
+        self.home_username_label.configure(text=name)
         self.home_track_label.configure(text=f"En attente de {self._software_name()}")
 
     def _software_name(self):
@@ -1766,14 +1795,7 @@ class SuggestionUI:
         card.pack(fill="x", padx=2, pady=4)
         self._cards.append((card, tier))
 
-        # Micro-glow interne : frame imbriquée avec bordure subtile pour l'effet "depth"
-        glow_frame = ctk.CTkFrame(card, fg_color="transparent", corner_radius=RADIUS_CARD - 1,
-                                   border_width=1, border_color=c["glow_subtle"])
-        glow_frame.place(relx=0, rely=0, relwidth=1, relheight=1)
-        card._hm_glow = glow_frame
-
-        # Tranche verticale à la couleur du palier (comme une voie de console) —
-        # avec état glow pour survol/sélection.
+        # Tranche verticale à la couleur du palier (comme une voie de console).
         spine = ctk.CTkFrame(card, width=4, height=1, fg_color=tier, corner_radius=2)
         spine.pack(side="left", fill="y", padx=(11, 0), pady=14)
         card._hm_spine = spine
@@ -1859,8 +1881,6 @@ class SuggestionUI:
             self.reason_label.configure(text=item.reason, text_color=c["muted"])
             self.selected_suggestion = item
             self._set_search_state("normal")
-            self.load_hint.configure(text=f"Prêt à chercher : {item.title}",
-                                     text_color=c["text"])
             previous = self._selected
             self._selected = selected
             if previous is not None and previous is not selected:
@@ -1906,7 +1926,8 @@ class SuggestionUI:
                             "frame": 0, "frames": 18})
 
     def _tween_card(self, card, target, steps=7):
-        """Transition douce du contour de carte (survol et sélection) + liseré glow sur la spine + micro-glow interne."""
+        """Transition douce du contour de carte (survol et sélection),
+        avec la tranche latérale qui s'intensifie."""
         c = COLORS
         try:
             start = card.cget("border_color")
@@ -1918,35 +1939,22 @@ class SuggestionUI:
         card._hm_tween = getattr(card, "_hm_tween", 0) + 1
         token = card._hm_tween
 
-        # Get glow frame start color
-        glow_start = c["border"]
-        if hasattr(card, "_hm_glow"):
-            try:
-                glow_start = card._hm_glow.cget("border_color")
-                if not isinstance(glow_start, str) or not glow_start.startswith("#"):
-                    glow_start = c["border"]
-            except tk.TclError:
-                glow_start = c["border"]
-
         def step(index):
             if getattr(card, "_hm_tween", None) != token or not card.winfo_exists():
                 return
             eased = 1 - (1 - index / steps) ** 3
             try:
                 card.configure(border_color=_blend(start, target, eased))
-                # Micro-glow interne animation
-                if hasattr(card, "_hm_glow"):
-                    glow_target = c["glow_strong"] if target == getattr(card, "_hm_spine_tier", None) else (
-                        c["glow_subtle"] if target == c["border_hover"] else c["border"])
-                    card._hm_glow.configure(border_color=_blend(glow_start, glow_target, eased))
-                # Glow sur la spine : sélectionné = tier color, survol = orange vif, repos = border
+                # Spine : sélectionnée = couleur du palier, survol = orange vif,
+                # repos = palier atténué.
                 if hasattr(card, "_hm_spine"):
-                    if target == getattr(card, "_hm_spine_tier", None):  # sélectionné
+                    if target == getattr(card, "_hm_spine_tier", None):  # sélectionnée
                         card._hm_spine.configure(fg_color=target)
                     elif target == c["border_hover"]:  # survol
                         card._hm_spine.configure(fg_color=_blend(c["accent"], c["surface"], 0.3))
                     else:  # repos
-                        card._hm_spine.configure(fg_color=card._hm_spine_tier)
+                        card._hm_spine.configure(
+                            fg_color=_blend(card._hm_spine_tier, c["surface"], 0.25))
             except tk.TclError:
                 return
             if index < steps:
